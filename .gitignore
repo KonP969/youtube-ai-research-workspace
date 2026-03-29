@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.env
+.demo-temp/
+.cursor/
+.planning/
+.specstory/
+.taskmaster/
+.cursorindexingignore
+youtube-scraper/
+
+# Foldery tymczasowe
+transcriptions/
+plain_text_transcriptions/
+*_transcriptions_txt/
+
+# System files
+.DS_Store
+Thumbs.db 
