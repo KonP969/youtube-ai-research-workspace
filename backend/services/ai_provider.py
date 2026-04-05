@@ -119,6 +119,22 @@ def create_openai_client(config: AIProviderConfig, *, client_factory=None):
     )
 
 
+def complete_chat(
+    *,
+    config: AIProviderConfig,
+    messages: list[dict[str, str]],
+    temperature: float = 0.2,
+    client_factory=None,
+) -> str:
+    client = create_openai_client(config, client_factory=client_factory)
+    response = client.chat.completions.create(
+        model=config.model,
+        messages=messages,
+        temperature=temperature,
+    )
+    return ((response.choices[0].message.content) if response.choices else "") or ""
+
+
 def _build_connected_details(config: AIProviderConfig) -> str:
     return f"{_provider_label(config.provider)} reachable at {config.base_url}"
 
