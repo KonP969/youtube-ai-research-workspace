@@ -10,6 +10,7 @@ from flask import Flask, Response, jsonify, request, send_file, stream_with_cont
 from flask_cors import CORS
 from youtube_transcript_api import YouTubeTranscriptApi
 
+from backend.services.ai_provider import AIProviderConfigurationError, get_ai_status as get_ai_provider_status
 from backend.services.background_jobs import start_session_processing
 from backend.services.consolidator import consolidate_txt_files as service_consolidate_txt_files
 from backend.services.processor import clean_vtt_file, process_vtt_to_txt
@@ -225,6 +226,22 @@ def process_channel():
     except Exception as e:
         print(f"Error in process_channel: {str(e)}")
         return json_error_response("PROCESS_START_FAILED", str(e), 500)
+
+
+@app.route("/api/ai/status", methods=["GET"])
+def get_ai_status_route():
+    try:
+        payload = get_ai_provider_status(
+            provider=request.args.get("provider"),
+            model=request.args.get("model"),
+            base_url=request.args.get("baseUrl") or request.args.get("base_url"),
+            api_key=request.headers.get("X-AI-API-Key"),
+        )
+        return jsonify(payload)
+    except AIProviderConfigurationError as error:
+        return json_error_response("INVALID_AI_PROVIDER_CONFIG", str(error), 400)
+    except Exception as error:
+        return json_error_response("AI_STATUS_FAILED", str(error), 500)
 
 
 @app.route("/api/cancel/<session_id>", methods=["POST"])

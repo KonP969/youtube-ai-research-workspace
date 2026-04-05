@@ -299,6 +299,48 @@ class AppTests(unittest.TestCase):
         self.assertEqual(payload["total"], 5)
         self.assertEqual(payload["channel_url"], "https://www.youtube.com/@cspenn")
 
+    def test_api_ai_status_returns_provider_payload(self):
+        expected_payload = {
+            "provider": "ollama",
+            "model": "qwen2.5:14b",
+            "status": "connected",
+            "details": "Ollama reachable at http://localhost:11434/v1",
+            "providers": {
+                "ollama": {"available": True, "requiresApiKey": False, "defaultModel": "qwen2.5:14b"},
+                "groq": {"available": True, "requiresApiKey": True, "defaultModel": "llama-3.3-70b-versatile"},
+            },
+        }
+
+        with patch("app.get_ai_provider_status", return_value=expected_payload) as status_mock:
+            with app_module.app.test_request_context(
+                "/api/ai/status?provider=ollama&model=qwen2.5:14b",
+                method="GET",
+            ):
+                response = app_module.get_ai_status_route()
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["status"], "connected")
+        self.assertEqual(payload["provider"], "ollama")
+        status_mock.assert_called_once_with(
+            provider="ollama",
+            model="qwen2.5:14b",
+            base_url=None,
+            api_key=None,
+        )
+
+    def test_api_ai_status_rejects_invalid_provider_config(self):
+        with patch(
+            "app.get_ai_provider_status",
+            side_effect=app_module.AIProviderConfigurationError("Unsupported AI provider 'foo'."),
+        ):
+            with app_module.app.test_request_context("/api/ai/status?provider=foo", method="GET"):
+                response, status_code = app_module.get_ai_status_route()
+
+        self.assertEqual(status_code, 400)
+        payload = response.get_json()
+        self.assertEqual(payload["code"], "INVALID_AI_PROVIDER_CONFIG")
+
     def test_api_cancel_marks_session_for_stop(self):
         session = session_store.create(
             channel_url="https://www.youtube.com/@cspenn",
