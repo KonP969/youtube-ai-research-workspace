@@ -98,6 +98,61 @@ class SessionStoreTests(unittest.TestCase):
         self.assertEqual(snapshot["error_info"]["code"], "CANCELLED")
         self.assertEqual(snapshot["output_dir"], os.path.join("transcriptions", "@cspenn_transcriptions_txt"))
 
+    def test_session_starts_with_idle_summarization_state(self):
+        session = self.store.create(
+            channel_url="https://www.youtube.com/@cspenn",
+            option="videos",
+            value=2,
+        )
+
+        snapshot = self.store.get_snapshot(session.session_id)
+
+        self.assertEqual(snapshot["summarization"]["status"], "idle")
+        self.assertEqual(snapshot["summarization"]["stage"], "idle")
+        self.assertEqual(snapshot["summarization"]["outputs"], [])
+
+    def test_session_can_track_summarization_progress_and_outputs(self):
+        session = self.store.create(
+            channel_url="https://www.youtube.com/@cspenn",
+            option="videos",
+            value=2,
+        )
+
+        session.queue_summarization(
+            mode="selection",
+            provider="ollama",
+            model="qwen2.5:14b",
+            request_id="sum-123",
+            target_filenames=["video-1.en.txt", "video-2.en.txt"],
+            total_videos=2,
+        )
+        session.mark_summarization_running(message="Started summarization")
+        session.record_summarization_progress(
+            event="chunk_processed",
+            stage="summarizing",
+            current_video=1,
+            total_videos=2,
+            current_chunk=2,
+            total_chunks=4,
+            video_title="Video 1",
+            message="Processed chunk 2/4",
+        )
+        session.add_summarization_output(
+            filename="summary_selection_20260405.md",
+            path=os.path.join("transcriptions", "@cspenn_transcriptions_txt", "summary_selection_20260405.md"),
+            title="Selection summary report",
+            kind="summary_md",
+        )
+        session.mark_summarization_done(message="Summary ready")
+
+        snapshot = self.store.get_snapshot(session.session_id)
+
+        self.assertEqual(snapshot["summarization"]["status"], "done")
+        self.assertEqual(snapshot["summarization"]["completed_outputs"], 1)
+        self.assertEqual(snapshot["summarization"]["events"][0]["event"], "summarization_started")
+        self.assertEqual(snapshot["summarization"]["events"][-1]["event"], "summarization_done")
+        self.assertEqual(snapshot["outputs"][-1]["kind"], "summary_md")
+
 
 if __name__ == "__main__":
     unittest.main()

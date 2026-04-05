@@ -5,13 +5,18 @@ import sys
 import json
 import time
 from datetime import datetime
+from uuid import uuid4
 
 from flask import Flask, Response, jsonify, request, send_file, stream_with_context
 from flask_cors import CORS
 from youtube_transcript_api import YouTubeTranscriptApi
 
-from backend.services.ai_provider import AIProviderConfigurationError, get_ai_status as get_ai_provider_status
-from backend.services.background_jobs import start_session_processing
+from backend.services.ai_provider import (
+    AIProviderConfigurationError,
+    get_ai_status as get_ai_provider_status,
+    resolve_ai_provider_config,
+)
+from backend.services.background_jobs import start_session_processing, start_session_summarization
 from backend.services.consolidator import consolidate_txt_files as service_consolidate_txt_files
 from backend.services.processor import clean_vtt_file, process_vtt_to_txt
 from backend.services.results import (
@@ -19,6 +24,7 @@ from backend.services.results import (
     build_zip_buffer,
     get_output_entry,
     read_output_preview,
+    resolve_summarization_inputs,
     resolve_output_path,
     resolve_requested_outputs,
 )
@@ -44,6 +50,7 @@ from backend.utils.validators import (
 app = Flask(__name__)
 CORS(app)
 TERMINAL_SESSION_STATUSES = {"done", "partial_failure", "failed", "cancelled"}
+TERMINAL_SUMMARIZATION_STATUSES = {"done", "partial_failure", "failed", "cancelled"}
 
 
 def yt_dlp_command(*args):
@@ -146,6 +153,42 @@ def stream_session_events(session_id, poll_interval=0.2):
         time.sleep(poll_interval)
 
 
+def stream_summarization_events(session_id, poll_interval=0.2):
+    last_event_index = 0
+
+    while True:
+        snapshot = session_store.get_snapshot(session_id)
+        if snapshot is None:
+            yield format_sse_event({"status": "error", "message": "Session not found."}, event="error")
+            break
+
+        summarization = snapshot.get("summarization") or {}
+        events = summarization.get("events", [])
+        while last_event_index < len(events):
+            event_payload = {
+                "sessionId": session_id,
+                **events[last_event_index],
+            }
+            yield format_sse_event(event_payload, event=events[last_event_index]["event"])
+            last_event_index += 1
+
+        if summarization.get("status") in TERMINAL_SUMMARIZATION_STATUSES and last_event_index >= len(events):
+            break
+
+        time.sleep(poll_interval)
+
+
+def _parse_chunk_size(value):
+    if value in (None, ""):
+        return None
+
+    parsed_value = int(value)
+    if parsed_value <= 0:
+        raise ValueError("chunkSizeTokens must be greater than zero.")
+
+    return parsed_value
+
+
 @app.route("/", methods=["GET", "POST"])
 def index():
     if request.method == "GET":
@@ -244,6 +287,79 @@ def get_ai_status_route():
         return json_error_response("AI_STATUS_FAILED", str(error), 500)
 
 
+@app.route("/api/summarize/<session_id>", methods=["POST"])
+def start_summarization(session_id):
+    snapshot = session_store.get_snapshot(session_id)
+    if snapshot is None:
+        return json_error_response("SESSION_NOT_FOUND", "Session not found.", 404)
+
+    if snapshot["status"] not in TERMINAL_SESSION_STATUSES:
+        return json_error_response("SESSION_NOT_READY", "Transcript processing must finish before summarization starts.", 409)
+
+    if (snapshot.get("summarization") or {}).get("status") in {"queued", "running"}:
+        return json_error_response("SUMMARIZATION_ALREADY_RUNNING", "Summarization is already running for this session.", 409)
+
+    try:
+        payload = request.get_json(silent=True) or {}
+        mode = str(payload.get("mode") or "").strip().lower()
+        filenames = payload.get("filenames") or []
+        settings = payload.get("settings") or {}
+        provider = settings.get("provider")
+        model = settings.get("model")
+        base_url = settings.get("baseUrl") or settings.get("base_url")
+        chunk_size_tokens = _parse_chunk_size(settings.get("chunkSizeTokens") or settings.get("chunk_size_tokens"))
+        api_key = request.headers.get("X-AI-API-Key")
+
+        config = resolve_ai_provider_config(
+            provider=provider,
+            model=model,
+            base_url=base_url,
+            api_key=api_key,
+        )
+        selected_outputs = resolve_summarization_inputs(snapshot, mode=mode, filenames=filenames)
+
+        if mode == "single" and len(selected_outputs) != 1:
+            return json_error_response("INVALID_SUMMARIZATION_SELECTION", "Single summary mode requires exactly one transcript file.", 400)
+        if mode == "selection" and len(selected_outputs) < 2:
+            return json_error_response("INVALID_SUMMARIZATION_SELECTION", "Selection summary mode requires at least two transcript files.", 400)
+        if mode == "channel" and not selected_outputs:
+            return json_error_response("NO_TRANSCRIPTS_SELECTED", "No transcript files are available for channel summarization.", 400)
+        if mode not in {"single", "selection", "channel"}:
+            return json_error_response("INVALID_SUMMARIZATION_MODE", "Invalid summarization mode.", 400)
+
+        request_id = f"sum-{uuid4()}"
+        session_store.queue_summarization(
+            session_id,
+            mode=mode,
+            provider=config.provider,
+            model=config.model,
+            base_url=config.base_url,
+            chunk_size_tokens=chunk_size_tokens,
+            request_id=request_id,
+            target_filenames=[output["filename"] for output in selected_outputs],
+            total_videos=len(selected_outputs),
+        )
+        start_session_summarization(session_id, api_key=api_key)
+
+        return jsonify(
+            {
+                "status": "accepted",
+                "message": "Summarization started.",
+                "sessionId": session_id,
+                "session_id": session_id,
+                "requestId": request_id,
+                "summarization": {
+                    "status": "queued",
+                    "mode": mode,
+                },
+            }
+        ), 202
+    except AIProviderConfigurationError as error:
+        return json_error_response("INVALID_AI_PROVIDER_CONFIG", str(error), 400)
+    except (TypeError, ValueError) as error:
+        return json_error_response("INVALID_REQUEST", str(error), 400)
+
+
 @app.route("/api/cancel/<session_id>", methods=["POST"])
 def cancel_session(session_id):
     snapshot = session_store.get_snapshot(session_id)
@@ -280,6 +396,22 @@ def get_progress(session_id):
 
     return Response(
         stream_with_context(stream_session_events(session_id)),
+        mimetype="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.route("/api/summarize/progress/<session_id>", methods=["GET"])
+def get_summarization_progress(session_id):
+    snapshot = session_store.get_snapshot(session_id)
+    if snapshot is None:
+        return json_error_response("SESSION_NOT_FOUND", "Session not found.", 404)
+
+    return Response(
+        stream_with_context(stream_summarization_events(session_id)),
         mimetype="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

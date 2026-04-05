@@ -3,7 +3,54 @@ from io import BytesIO
 from zipfile import ZIP_DEFLATED, ZipFile
 
 
+SUMMARY_OUTPUT_KINDS = {"summary_md", "summary_txt"}
+CONSOLIDATED_TRANSCRIPT_FILENAME = "__CONSOLIDATED_TRANSCRIPTIONS.txt"
+
+
+def get_outputs_by_kind(snapshot, *, kind):
+    return [output for output in snapshot.get("outputs", []) if output.get("kind") == kind]
+
+
+def get_transcript_outputs(snapshot, *, include_consolidated=True):
+    outputs = get_outputs_by_kind(snapshot, kind="transcript")
+    if include_consolidated:
+        return outputs
+    return [output for output in outputs if output.get("filename") != CONSOLIDATED_TRANSCRIPT_FILENAME]
+
+
+def get_summary_outputs(snapshot):
+    return [output for output in snapshot.get("outputs", []) if output.get("kind") in SUMMARY_OUTPUT_KINDS]
+
+
+def resolve_summarization_inputs(snapshot, *, mode, filenames=None):
+    if mode not in {"single", "selection", "channel"}:
+        raise ValueError("Invalid summarization mode.")
+
+    available_transcripts = get_transcript_outputs(
+        snapshot,
+        include_consolidated=(mode != "channel"),
+    )
+
+    if mode == "channel":
+        return available_transcripts
+
+    requested_filenames = list(filenames or [])
+    selected = []
+    available_by_name = {output["filename"]: output for output in available_transcripts}
+
+    for filename in requested_filenames:
+        output_entry = available_by_name.get(filename)
+        if output_entry is not None:
+            selected.append(output_entry)
+
+    return selected
+
+
 def build_results_manifest(snapshot):
+    transcript_outputs = get_transcript_outputs(snapshot)
+    summary_outputs = get_summary_outputs(snapshot)
+    summarization = snapshot.get("summarization") or {}
+
     return {
         "sessionId": snapshot["session_id"],
         "session_id": snapshot["session_id"],
@@ -17,6 +64,18 @@ def build_results_manifest(snapshot):
             "total": snapshot["total"],
             "outputCount": len(snapshot["outputs"]),
             "videoErrorCount": len(snapshot["video_errors"]),
+            "transcriptCount": len(transcript_outputs),
+            "summaryCount": len(summary_outputs),
+        },
+        "summarization": {
+            "status": summarization.get("status", "idle"),
+            "mode": summarization.get("mode"),
+            "completed_outputs": summarization.get("completed_outputs", 0),
+            "current_video": summarization.get("current_video", 0),
+            "total_videos": summarization.get("total_videos", 0),
+            "current_chunk": summarization.get("current_chunk", 0),
+            "total_chunks": summarization.get("total_chunks", 0),
+            "error": summarization.get("error_info"),
         },
     }
 

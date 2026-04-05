@@ -341,6 +341,92 @@ class AppTests(unittest.TestCase):
         payload = response.get_json()
         self.assertEqual(payload["code"], "INVALID_AI_PROVIDER_CONFIG")
 
+    def test_api_summarize_returns_request_id_and_queues_summary(self):
+        session = session_store.create(
+            channel_url="https://www.youtube.com/@cspenn",
+            option="videos",
+            value=2,
+        )
+        session.add_output(
+            filename="video-1.en.txt",
+            path=os.path.join("transcriptions", "@cspenn_transcriptions_txt", "video-1.en.txt"),
+            title="Video 1",
+        )
+        session.mark_done(output_dir=os.path.join("transcriptions", "@cspenn_transcriptions_txt"), message="Done")
+
+        fake_config = SimpleNamespace(
+            provider="ollama",
+            model="qwen2.5:14b",
+            base_url="http://localhost:11434/v1",
+        )
+
+        with patch("app.resolve_ai_provider_config", return_value=fake_config), patch(
+            "app.start_session_summarization"
+        ) as start_mock:
+            with app_module.app.test_request_context(
+                f"/api/summarize/{session.session_id}",
+                method="POST",
+                json={
+                    "mode": "single",
+                    "filenames": ["video-1.en.txt"],
+                    "settings": {
+                        "provider": "ollama",
+                        "model": "qwen2.5:14b",
+                    },
+                },
+            ):
+                response, status_code = app_module.start_summarization(session.session_id)
+
+        self.assertEqual(status_code, 202)
+        payload = response.get_json()
+        self.assertEqual(payload["status"], "accepted")
+        self.assertEqual(payload["summarization"]["status"], "queued")
+        self.assertIn("requestId", payload)
+        start_mock.assert_called_once_with(session.session_id, api_key=None)
+
+        snapshot = session_store.get_snapshot(session.session_id)
+        self.assertEqual(snapshot["summarization"]["status"], "queued")
+        self.assertEqual(snapshot["summarization"]["mode"], "single")
+        self.assertEqual(snapshot["summarization"]["target_filenames"], ["video-1.en.txt"])
+
+    def test_api_summarize_progress_streams_summary_events(self):
+        session = session_store.create(
+            channel_url="https://www.youtube.com/@cspenn",
+            option="videos",
+            value=2,
+        )
+        session.queue_summarization(
+            mode="selection",
+            provider="ollama",
+            model="qwen2.5:14b",
+            request_id="sum-123",
+            target_filenames=["video-1.en.txt", "video-2.en.txt"],
+            total_videos=2,
+        )
+        session.mark_summarization_running(message="Started summarization")
+        session.record_summarization_progress(
+            event="chunk_processed",
+            stage="summarizing",
+            current_video=1,
+            total_videos=2,
+            current_chunk=1,
+            total_chunks=3,
+            video_title="Video 1",
+            message="Processed chunk 1/3.",
+        )
+        session.mark_summarization_done(message="Done")
+
+        with app_module.app.test_request_context(f"/api/summarize/progress/{session.session_id}", method="GET"):
+            response = app_module.get_summarization_progress(session.session_id)
+            chunks = [chunk.decode("utf-8") if isinstance(chunk, bytes) else chunk for chunk in response.response]
+
+        self.assertEqual(response.mimetype, "text/event-stream")
+        combined = "".join(chunks)
+        self.assertIn("event: summarization_started", combined)
+        self.assertIn("event: chunk_processed", combined)
+        self.assertIn("event: summarization_done", combined)
+        self.assertIn("sum-123", combined)
+
     def test_api_cancel_marks_session_for_stop(self):
         session = session_store.create(
             channel_url="https://www.youtube.com/@cspenn",
@@ -429,6 +515,40 @@ class AppTests(unittest.TestCase):
         self.assertEqual(payload["summary"]["outputCount"], 1)
         self.assertEqual(payload["summary"]["videoErrorCount"], 1)
         self.assertEqual(payload["videoErrors"][0]["code"], "NO_SUBTITLES")
+
+    def test_results_endpoint_returns_manifest_with_summarization_counts(self):
+        session = session_store.create(
+            channel_url="https://www.youtube.com/@cspenn",
+            option="videos",
+            value=2,
+        )
+        session.add_output(filename="video-1.en.txt", path="video-1.en.txt", title="Video 1")
+        session.queue_summarization(
+            mode="selection",
+            provider="ollama",
+            model="qwen2.5:14b",
+            request_id="sum-123",
+            target_filenames=["video-1.en.txt"],
+            total_videos=1,
+        )
+        session.mark_summarization_running(message="Started")
+        session.add_summarization_output(
+            filename="summary_selection_20260405.md",
+            path="summary_selection_20260405.md",
+            title="Selection summary report",
+            kind="summary_md",
+        )
+        session.mark_summarization_done(message="Done")
+        session.mark_done(output_dir=os.path.join("transcriptions", "@cspenn_transcriptions_txt"), message="Finished")
+
+        with app_module.app.test_request_context(f"/api/results/{session.session_id}", method="GET"):
+            response = app_module.get_results(session.session_id)
+
+        payload = response.get_json()
+        self.assertEqual(payload["summary"]["transcriptCount"], 1)
+        self.assertEqual(payload["summary"]["summaryCount"], 1)
+        self.assertEqual(payload["summarization"]["status"], "done")
+        self.assertEqual(payload["summarization"]["completed_outputs"], 1)
 
     def test_preview_and_download_endpoints_use_session_outputs(self):
         with tempfile.TemporaryDirectory() as tmpdir:
