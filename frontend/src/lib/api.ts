@@ -6,6 +6,19 @@ export type SessionStatus =
   | 'failed'
   | 'cancelled'
 
+export type SummarizationStatus =
+  | 'idle'
+  | 'queued'
+  | 'running'
+  | 'done'
+  | 'partial_failure'
+  | 'failed'
+  | 'cancelled'
+
+export type SummarizationMode = 'single' | 'selection' | 'channel'
+
+export type AIProviderName = 'ollama' | 'groq'
+
 export type SessionEvent = {
   status: string
   current: number
@@ -16,6 +29,27 @@ export type SessionEvent = {
 }
 
 export type ProgressEventPayload = SessionEvent & {
+  sessionId: string
+}
+
+export type SummarizationEvent = {
+  event: string
+  status: SummarizationStatus
+  stage: string
+  mode: SummarizationMode | null
+  provider: string | null
+  model: string | null
+  request_id: string | null
+  current_video: number
+  total_videos: number
+  current_chunk: number
+  total_chunks: number
+  video_title: string | null
+  message: string | null
+  created_at: string
+}
+
+export type SummarizationProgressEventPayload = SummarizationEvent & {
   sessionId: string
 }
 
@@ -45,6 +79,30 @@ export type SessionError = {
   details?: Record<string, unknown> | null
 }
 
+export type SessionSummarizationSnapshot = {
+  status: SummarizationStatus
+  mode: SummarizationMode | null
+  provider: string | null
+  model: string | null
+  base_url: string | null
+  chunk_size_tokens: number | null
+  request_id: string | null
+  stage: string
+  current_video: number
+  total_videos: number
+  current_chunk: number
+  total_chunks: number
+  completed_outputs: number
+  target_filenames: string[]
+  outputs: SessionOutput[]
+  errors: SessionVideoError[]
+  error_info: SessionError | null
+  events: SummarizationEvent[]
+  started_at: string | null
+  finished_at: string | null
+  updated_at: string
+}
+
 export type SessionSnapshot = {
   session_id: string
   channel_url: string
@@ -62,6 +120,7 @@ export type SessionSnapshot = {
   outputs: SessionOutput[]
   video_errors: SessionVideoError[]
   events: SessionEvent[]
+  summarization: SessionSummarizationSnapshot
   created_at: string
   updated_at: string
 }
@@ -94,6 +153,58 @@ export type ResultsManifest = {
     total: number
     outputCount: number
     videoErrorCount: number
+    transcriptCount: number
+    summaryCount: number
+  }
+  summarization: {
+    status: SummarizationStatus
+    mode: SummarizationMode | null
+    completed_outputs: number
+    current_video: number
+    total_videos: number
+    current_chunk: number
+    total_chunks: number
+    error: SessionError | null
+  }
+}
+
+export type AIProviderCatalogEntry = {
+  available: boolean
+  requiresApiKey: boolean
+  defaultModel: string
+}
+
+export type AIStatusResponse = {
+  provider: string
+  model: string
+  status: 'connected' | 'degraded' | 'disconnected'
+  details: string
+  providers: Record<string, AIProviderCatalogEntry>
+  availableModels?: string[]
+}
+
+export type SummarizationSettings = {
+  provider?: string
+  model?: string
+  baseUrl?: string
+  chunkSizeTokens?: number
+}
+
+export type StartSummarizationRequest = {
+  mode: SummarizationMode
+  filenames?: string[]
+  settings?: SummarizationSettings
+}
+
+export type StartSummarizationResponse = {
+  status: 'accepted'
+  message: string
+  sessionId: string
+  session_id: string
+  requestId: string
+  summarization: {
+    status: 'queued'
+    mode: SummarizationMode
   }
 }
 
@@ -167,8 +278,22 @@ async function jsonRequest<T>(path: string, init?: RequestInit): Promise<T> {
   return parseResponse<T>(response)
 }
 
+function buildAiHeaders(apiKey?: string) {
+  if (!apiKey?.trim()) {
+    return undefined
+  }
+
+  return {
+    'X-AI-API-Key': apiKey.trim(),
+  }
+}
+
 export function createProgressStream(sessionId: string) {
   return new EventSource(buildApiUrl(`/progress/${encodeURIComponent(sessionId)}`))
+}
+
+export function createSummarizationProgressStream(sessionId: string) {
+  return new EventSource(buildApiUrl(`/summarize/progress/${encodeURIComponent(sessionId)}`))
 }
 
 export function buildDownloadUrl(sessionId: string, filename: string) {
@@ -196,6 +321,36 @@ export async function getSessionStatus(sessionId: string) {
 
 export async function getResults(sessionId: string) {
   return jsonRequest<ResultsManifest>(`/results/${encodeURIComponent(sessionId)}`)
+}
+
+export async function getAIStatus(settings?: SummarizationSettings, apiKey?: string) {
+  const params = new URLSearchParams()
+  if (settings?.provider?.trim()) {
+    params.set('provider', settings.provider.trim())
+  }
+  if (settings?.model?.trim()) {
+    params.set('model', settings.model.trim())
+  }
+  if (settings?.baseUrl?.trim()) {
+    params.set('baseUrl', settings.baseUrl.trim())
+  }
+
+  const suffix = params.toString()
+  return jsonRequest<AIStatusResponse>(`/ai/status${suffix ? `?${suffix}` : ''}`, {
+    headers: buildAiHeaders(apiKey),
+  })
+}
+
+export async function startSummarization(
+  sessionId: string,
+  payload: StartSummarizationRequest,
+  apiKey?: string,
+) {
+  return jsonRequest<StartSummarizationResponse>(`/summarize/${encodeURIComponent(sessionId)}`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    headers: buildAiHeaders(apiKey),
+  })
 }
 
 export async function getPreview(sessionId: string, filename: string) {
