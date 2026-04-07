@@ -1,6 +1,6 @@
-# Demo Script
+# Demo Walkthrough
 
-Use this as a 60-90 second walkthrough script for Loom, LinkedIn, or a portfolio page.
+Use this as a short walkthrough script for a product demo or technical presentation.
 
 ## 1. Hook
 
@@ -33,4 +33,4 @@ Use this as a 60-90 second walkthrough script for Loom, LinkedIn, or a portfolio
 
 ## 5. Close
 
-`The final result is a portfolio-ready full-stack project with async processing, live updates, resilient error handling, and a polished frontend workflow on top of a real backend API.`
+`The final result is a full-stack application with async processing, live updates, resilient error handling, and a clean frontend workflow on top of a real backend API.`

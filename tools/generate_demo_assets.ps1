@@ -126,7 +126,7 @@ function Start-DemoStack {
 
     $script:backendProcess = Start-Process `
         -FilePath (Join-Path $repoRoot "venv\Scripts\python.exe") `
-        -ArgumentList @("tools\portfolio_demo_server.py") `
+        -ArgumentList @("tools\demo_server.py") `
         -WorkingDirectory $repoRoot `
         -RedirectStandardOutput $backendOutLog `
         -RedirectStandardError $backendErrLog `

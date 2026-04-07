@@ -1,6 +1,6 @@
 # YouTube Channel AI Summarizer
 
-Portfolio-ready full-stack app for turning a YouTube channel into a transcript and AI summary workspace.
+Full-stack app for turning a YouTube channel into a transcript and AI summary workspace.
 
 The project combines a Flask API with a React + Vite frontend. A user can submit a YouTube channel handle, start transcript processing asynchronously, follow live progress over SSE, preview generated transcript files in the browser, generate AI summaries from saved transcripts, and download one file, selected files, or a ZIP bundle.
 
@@ -35,23 +35,6 @@ The project combines a Flask API with a React + Vite frontend. A user can submit
 - State model: in-memory session store with queued, running, done, partial-failure, failed, and cancelled states
 - Realtime updates: Server-Sent Events
 - AI providers: Ollama and Groq through an OpenAI-compatible client
-
-## Why This Is Portfolio-Worthy
-
-- It is a real async workflow, not a static CRUD demo
-- The frontend is connected to live backend contracts end-to-end
-- It coordinates 2 async lifecycles in one workspace:
-  - transcript collection
-  - AI summarization
-- The app handles useful edge cases:
-  - invalid channel input
-  - empty or failed result sets
-  - repeat submits and session switching
-  - mobile-friendly action layouts
-  - request throttling and cancellation
-  - disconnected AI provider states
-  - partial summarization failures
-- The codebase is split into backend services, state, utilities, tests, and SPA layers instead of one monolithic script
 
 ## Current Product Flow
 
@@ -160,7 +143,7 @@ venv\Scripts\python.exe -m unittest discover -s tests -v
 Latest verified result:
 
 ```text
-53 tests, OK
+54 tests, OK
 ```
 
 Build the frontend:
@@ -176,17 +159,10 @@ Latest verified result:
 Production build passes
 ```
 
-Manual smoke verification on April 6, 2026:
+To verify summarization end-to-end, make sure one provider is available:
 
-- backend responds on `http://127.0.0.1:5000`
-- frontend responds on `http://127.0.0.1:5173`
-- `GET /api/ai/status?provider=groq` returns immediate disconnected state without a key
-- `GET /api/ai/status?provider=ollama` returns a disconnected state in about 4 seconds when Ollama is not running locally
-
-Current local blocker for full happy-path summarization verification:
-
-- no running Ollama instance on `http://127.0.0.1:11434`
-- no `GROQ_API_KEY` configured in the environment
+- run `Ollama` locally on `http://localhost:11434`
+- or provide `GROQ_API_KEY`
 
 ## Project Structure
 
@@ -248,14 +224,12 @@ YT_scrapping/
 - The app throttles requests to reduce the risk of YouTube rate-limiting
 - Tests in this repo prefer `app.test_request_context(...)` over Flask `test_client()`
 - Session outputs are the whitelist for preview and download endpoints
-- This machine uses `Node ia32`, so the frontend is intentionally pinned to `vite@6` and Tailwind CSS 3 in `frontend/package.json`
 
 ## Demo Assets
 
 - Walkthrough GIF: [docs/assets/demo-walkthrough.gif](docs/assets/demo-walkthrough.gif)
 - Demo script: [docs/demo-script.md](docs/demo-script.md)
-- Portfolio copy: [docs/portfolio-copy.md](docs/portfolio-copy.md)
-- Capture helper: [tools/generate_portfolio_assets.ps1](tools/generate_portfolio_assets.ps1)
+- Capture helper: [tools/generate_demo_assets.ps1](tools/generate_demo_assets.ps1)
 - Screenshot set:
   - [docs/assets/screenshots/01-home.png](docs/assets/screenshots/01-home.png)
   - [docs/assets/screenshots/02-running-session.png](docs/assets/screenshots/02-running-session.png)
