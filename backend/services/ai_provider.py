@@ -107,15 +107,29 @@ def _import_openai_client():
     return OpenAI
 
 
-def create_openai_client(config: AIProviderConfig, *, client_factory=None):
+def create_openai_client(
+    config: AIProviderConfig,
+    *,
+    client_factory=None,
+    timeout: float | None = None,
+    max_retries: int | None = None,
+):
     if config.requires_api_key and not config.api_key:
         raise AIProviderConfigurationError("Groq API key missing. Provide GROQ_API_KEY or send X-AI-API-Key.")
 
     client_factory = client_factory or _import_openai_client()
     api_key = config.api_key or "ollama"
+    client_options = {
+        "api_key": api_key,
+        "base_url": config.base_url,
+    }
+    if timeout is not None:
+        client_options["timeout"] = timeout
+    if max_retries is not None:
+        client_options["max_retries"] = max_retries
+
     return client_factory(
-        api_key=api_key,
-        base_url=config.base_url,
+        **client_options,
     )
 
 
@@ -126,7 +140,7 @@ def complete_chat(
     temperature: float = 0.2,
     client_factory=None,
 ) -> str:
-    client = create_openai_client(config, client_factory=client_factory)
+    client = create_openai_client(config, client_factory=client_factory, timeout=180.0)
     response = client.chat.completions.create(
         model=config.model,
         messages=messages,
@@ -184,7 +198,12 @@ def get_ai_status(
         return payload
 
     try:
-        client = create_openai_client(config, client_factory=client_factory)
+        client = create_openai_client(
+            config,
+            client_factory=client_factory,
+            timeout=5.0,
+            max_retries=0,
+        )
     except (AIProviderConfigurationError, AIProviderDependencyError) as error:
         payload["details"] = str(error)
         return payload

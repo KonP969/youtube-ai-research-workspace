@@ -68,6 +68,24 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(payload["status"], "degraded")
         self.assertIn("was not reported by the provider", payload["details"])
 
+    def test_get_ai_status_uses_short_timeout_and_disables_retries(self):
+        captured = {}
+
+        class CapturingClient(FakeModelsClient):
+            def __init__(self, *args, **kwargs):
+                captured["kwargs"] = kwargs
+                super().__init__(*args, **kwargs)
+
+        payload = get_ai_status(
+            provider="ollama",
+            model="qwen2.5:14b",
+            client_factory=CapturingClient,
+        )
+
+        self.assertEqual(payload["status"], "connected")
+        self.assertEqual(captured["kwargs"]["timeout"], 5.0)
+        self.assertEqual(captured["kwargs"]["max_retries"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

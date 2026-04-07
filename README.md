@@ -1,8 +1,8 @@
-# YouTube Transcript Scraper
+# YouTube Channel AI Summarizer
 
-Portfolio-ready full-stack app for turning a YouTube channel into a transcript workspace.
+Portfolio-ready full-stack app for turning a YouTube channel into a transcript and AI summary workspace.
 
-The project combines a Flask API with a React + Vite frontend. A user can submit a YouTube channel handle, start transcript processing asynchronously, follow live progress over SSE, preview generated transcript files in the browser, and download one file, selected files, or a ZIP bundle.
+The project combines a Flask API with a React + Vite frontend. A user can submit a YouTube channel handle, start transcript processing asynchronously, follow live progress over SSE, preview generated transcript files in the browser, generate AI summaries from saved transcripts, and download one file, selected files, or a ZIP bundle.
 
 ## What It Does
 
@@ -13,11 +13,18 @@ The project combines a Flask API with a React + Vite frontend. A user can submit
 - Starts background processing through `POST /api/process`
 - Streams live session events from `GET /api/progress/<session_id>`
 - Shows session status snapshots from `GET /api/status/<session_id>`
+- Checks AI provider health through `GET /api/ai/status`
+- Starts transcript summarization through `POST /api/summarize/<session_id>`
+- Streams summarization progress from `GET /api/summarize/progress/<session_id>`
 - Exposes a results workspace backed by:
   - `GET /api/results/<session_id>`
   - `GET /api/preview/<session_id>/<filename>`
   - `GET /api/download/<session_id>/<filename>`
   - `POST /api/download-zip/<session_id>`
+- Supports 3 summary modes:
+  - single transcript
+  - selected transcript group
+  - whole channel transcript set
 - Handles partial failures and all-failed sessions without breaking the whole run
 
 ## Stack
@@ -27,17 +34,23 @@ The project combines a Flask API with a React + Vite frontend. A user can submit
 - Frontend: React 19, Vite 6, Tailwind CSS 3, TypeScript
 - State model: in-memory session store with queued, running, done, partial-failure, failed, and cancelled states
 - Realtime updates: Server-Sent Events
+- AI providers: Ollama and Groq through an OpenAI-compatible client
 
 ## Why This Is Portfolio-Worthy
 
 - It is a real async workflow, not a static CRUD demo
 - The frontend is connected to live backend contracts end-to-end
+- It coordinates 2 async lifecycles in one workspace:
+  - transcript collection
+  - AI summarization
 - The app handles useful edge cases:
   - invalid channel input
   - empty or failed result sets
   - repeat submits and session switching
   - mobile-friendly action layouts
   - request throttling and cancellation
+  - disconnected AI provider states
+  - partial summarization failures
 - The codebase is split into backend services, state, utilities, tests, and SPA layers instead of one monolithic script
 
 ## Current Product Flow
@@ -49,7 +62,10 @@ The project combines a Flask API with a React + Vite frontend. A user can submit
 5. Watch live progress over SSE
 6. Inspect outputs and any per-video errors
 7. Preview transcript content inline
-8. Download a single file, selected files, or all outputs as ZIP
+8. Configure the AI provider and choose a summary mode
+9. Watch independent summarization progress
+10. Preview transcript and summary outputs inline
+11. Download a single file, selected files, or all outputs as ZIP
 
 ## Local Setup
 
@@ -104,6 +120,28 @@ http://127.0.0.1:5173
 
 By default, Vite proxies `/api/*` to `http://127.0.0.1:5000`.
 
+## AI Provider Setup
+
+You can use either provider below:
+
+- `Ollama`
+  - default base URL: `http://localhost:11434/v1`
+  - default model: `qwen2.5:14b`
+  - no API key required
+- `Groq`
+  - default base URL: `https://api.groq.com/openai/v1`
+  - default model: `llama-3.3-70b-versatile`
+  - requires `GROQ_API_KEY` or the frontend session key field
+
+Optional environment variables:
+
+```powershell
+$env:AI_PROVIDER='ollama'
+$env:AI_MODEL='qwen2.5:14b'
+$env:AI_BASE_URL='http://localhost:11434/v1'
+$env:GROQ_API_KEY='your-key'
+```
+
 If you need a different backend target in development:
 
 ```powershell
@@ -122,7 +160,7 @@ venv\Scripts\python.exe -m unittest discover -s tests -v
 Latest verified result:
 
 ```text
-25 tests, OK
+53 tests, OK
 ```
 
 Build the frontend:
@@ -137,6 +175,18 @@ Latest verified result:
 ```text
 Production build passes
 ```
+
+Manual smoke verification on April 6, 2026:
+
+- backend responds on `http://127.0.0.1:5000`
+- frontend responds on `http://127.0.0.1:5173`
+- `GET /api/ai/status?provider=groq` returns immediate disconnected state without a key
+- `GET /api/ai/status?provider=ollama` returns a disconnected state in about 4 seconds when Ollama is not running locally
+
+Current local blocker for full happy-path summarization verification:
+
+- no running Ollama instance on `http://127.0.0.1:11434`
+- no `GROQ_API_KEY` configured in the environment
 
 ## Project Structure
 
@@ -167,7 +217,10 @@ YT_scrapping/
 - `frontend/src/App.tsx`: SPA shell and cross-component session state
 - `frontend/src/components/ChannelForm.tsx`: submit flow and inline validation
 - `frontend/src/components/SessionProbe.tsx`: snapshot + SSE live tracker
-- `frontend/src/components/ResultsPanel.tsx`: previews and downloads
+- `frontend/src/components/ResultsPanel.tsx`: transcript + summary workspace
+- `frontend/src/components/ProviderSettings.tsx`: provider health and model settings
+- `frontend/src/components/SummarizationProgress.tsx`: summary progress UI
+- `frontend/src/components/SummaryViewer.tsx`: markdown summary previews
 - `frontend/src/lib/api.ts`: shared frontend API client
 
 ## API Summary
@@ -179,8 +232,11 @@ YT_scrapping/
 | `POST` | `/api/cancel/<session_id>` | request cancellation for a running session |
 | `GET` | `/api/status/<session_id>` | return the current session snapshot |
 | `GET` | `/api/progress/<session_id>` | stream live SSE progress events |
+| `GET` | `/api/ai/status` | check provider health and available models |
+| `POST` | `/api/summarize/<session_id>` | start AI summarization for saved transcripts |
+| `GET` | `/api/summarize/progress/<session_id>` | stream live summarization events |
 | `GET` | `/api/results/<session_id>` | return outputs, summary, and errors |
-| `GET` | `/api/preview/<session_id>/<filename>` | return transcript preview content |
+| `GET` | `/api/preview/<session_id>/<filename>` | return transcript or summary preview content |
 | `GET` | `/api/download/<session_id>/<filename>` | download one output file |
 | `POST` | `/api/download-zip/<session_id>` | build ZIP for all or selected outputs |
 
@@ -188,6 +244,7 @@ YT_scrapping/
 
 - The backend currently expects YouTube channel URLs in `@handle` format
 - Generated transcript outputs are saved under `transcriptions/@channel_name_transcriptions_txt`
+- Summary outputs are saved in the same session output directory as `summary_md` and `summary_txt`
 - The app throttles requests to reduce the risk of YouTube rate-limiting
 - Tests in this repo prefer `app.test_request_context(...)` over Flask `test_client()`
 - Session outputs are the whitelist for preview and download endpoints

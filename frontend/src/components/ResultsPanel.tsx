@@ -179,6 +179,11 @@ function buildSummarizationViewFromEvent(
   payload: SummarizationProgressEventPayload,
   currentSummaryCount: number,
 ): SummarizationViewState {
+  const completedOutputs =
+    payload.status === 'done' || payload.status === 'partial_failure'
+      ? Math.max(2, currentSummaryCount)
+      : 0
+
   return {
     status: payload.status,
     mode: payload.mode,
@@ -190,7 +195,7 @@ function buildSummarizationViewFromEvent(
     currentChunk: payload.current_chunk,
     totalChunks: payload.total_chunks,
     completedOutputs: terminalSummarizationStatuses.has(payload.status)
-      ? Math.max(2, currentSummaryCount)
+      ? completedOutputs
       : currentSummaryCount,
     message: payload.message,
     error:
