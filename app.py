@@ -194,7 +194,7 @@ def index():
     if request.method == "GET":
         return jsonify(
             {
-                "name": "YouTube Transcript Scraper API",
+                "name": "YouTube Channel AI Summarizer API",
                 "status": "ok",
                 "frontendDevUrl": "http://127.0.0.1:5173",
                 "docs": {

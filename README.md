@@ -56,16 +56,21 @@ The project combines a Flask API with a React + Vite frontend. A user can submit
 
 - Python `3.9+`
 - Node.js and npm
-- `yt-dlp` available either on `PATH` or inside the repo virtual environment
+- `yt-dlp` is installed with backend dependencies from `requirements.txt`
 
 ### Backend
 
-Create or activate the repo virtual environment and install backend dependencies:
+Create the repo virtual environment and install backend dependencies:
 
 ```powershell
 python -m venv venv
-venv\Scripts\activate
-pip install -r requirements.txt
+venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+Optional PowerShell activation for the current shell:
+
+```powershell
+.\venv\Scripts\Activate.ps1
 ```
 
 Start the Flask API:
