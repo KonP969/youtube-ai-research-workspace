@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import os
+import tempfile
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -11,6 +14,10 @@ from uuid import uuid4
 
 def _utc_now():
     return datetime.now(timezone.utc).isoformat()
+
+
+DEFAULT_SESSION_STORE_PATH = os.path.join(".runtime", "session_store.json")
+SESSION_STORE_PATH_ENV = "YT_SESSION_STORE_PATH"
 
 
 class SessionStatus(str, Enum):
@@ -29,6 +36,7 @@ class SessionOutput:
     title: str
     kind: str = "transcript"
     status: str = "ready"
+    source_id: str | None = None
 
 
 @dataclass
@@ -49,6 +57,161 @@ class SessionError:
     retriable: bool = False
     scope: str = "global"
     details: dict[str, Any] | None = None
+
+
+@dataclass
+class SessionResumeState:
+    can_resume: bool = False
+    reason_code: str | None = None
+    message: str | None = None
+    cooldown_seconds: int | None = None
+    resume_after: str | None = None
+    blocked_at: str | None = None
+    total_videos: int = 0
+    completed_videos: int = 0
+    remaining_videos: list[dict[str, Any]] = field(default_factory=list)
+    block_count: int = 0
+    risk_level: str | None = None
+    suggested_max_videos: int | None = None
+    warning_message: str | None = None
+    resume_strategy: str | None = None
+    original_error_message: str | None = None
+    updated_at: str = field(default_factory=_utc_now)
+
+    def _touch(self):
+        self.updated_at = _utc_now()
+
+    def clear(self):
+        self.can_resume = False
+        self.reason_code = None
+        self.message = None
+        self.cooldown_seconds = None
+        self.resume_after = None
+        self.blocked_at = None
+        self.total_videos = 0
+        self.completed_videos = 0
+        self.remaining_videos = []
+        self.block_count = 0
+        self.risk_level = None
+        self.suggested_max_videos = None
+        self.warning_message = None
+        self.resume_strategy = None
+        self.original_error_message = None
+        self._touch()
+
+    def configure(
+        self,
+        *,
+        reason_code,
+        message,
+        cooldown_seconds,
+        resume_after,
+        blocked_at,
+        total_videos,
+        completed_videos,
+        remaining_videos,
+        block_count=0,
+        risk_level=None,
+        suggested_max_videos=None,
+        warning_message=None,
+        resume_strategy=None,
+        original_error_message=None,
+    ):
+        self.can_resume = True
+        self.reason_code = reason_code
+        self.message = message
+        self.cooldown_seconds = cooldown_seconds
+        self.resume_after = resume_after
+        self.blocked_at = blocked_at
+        self.total_videos = total_videos
+        self.completed_videos = completed_videos
+        self.remaining_videos = list(remaining_videos)
+        self.block_count = block_count
+        self.risk_level = risk_level
+        self.suggested_max_videos = suggested_max_videos
+        self.warning_message = warning_message
+        self.resume_strategy = resume_strategy
+        self.original_error_message = original_error_message
+        self._touch()
+
+
+@dataclass
+class SessionBlockRecord:
+    reason_code: str
+    blocked_at: str
+    cooldown_seconds: int
+    completed_videos: int
+    total_videos: int
+    remaining_videos: int
+    risk_level: str | None = None
+    suggested_max_videos: int | None = None
+    resume_strategy: str | None = None
+    message: str | None = None
+    warning_message: str | None = None
+    original_error_message: str | None = None
+
+
+@dataclass
+class SessionRunContext:
+    is_resume_run: bool = False
+    resumed_from_video: int | None = None
+    completed_videos_before_resume: int = 0
+    total_videos: int = 0
+    pending_videos: int = 0
+    next_video_title: str | None = None
+    resume_strategy: str | None = None
+    message: str | None = None
+    started_at: str | None = None
+    last_blocked_at: str | None = None
+    risk_level: str | None = None
+    suggested_max_videos: int | None = None
+    updated_at: str = field(default_factory=_utc_now)
+
+    def _touch(self):
+        self.updated_at = _utc_now()
+
+    def clear(self):
+        self.is_resume_run = False
+        self.resumed_from_video = None
+        self.completed_videos_before_resume = 0
+        self.total_videos = 0
+        self.pending_videos = 0
+        self.next_video_title = None
+        self.resume_strategy = None
+        self.message = None
+        self.started_at = None
+        self.last_blocked_at = None
+        self.risk_level = None
+        self.suggested_max_videos = None
+        self._touch()
+
+    def configure_resume(
+        self,
+        *,
+        resumed_from_video,
+        completed_videos_before_resume,
+        total_videos,
+        pending_videos,
+        next_video_title,
+        resume_strategy,
+        message,
+        last_blocked_at,
+        risk_level,
+        suggested_max_videos,
+    ):
+        self.is_resume_run = True
+        self.resumed_from_video = resumed_from_video
+        self.completed_videos_before_resume = completed_videos_before_resume
+        self.total_videos = total_videos
+        self.pending_videos = pending_videos
+        self.next_video_title = next_video_title
+        self.resume_strategy = resume_strategy
+        self.message = message
+        self.started_at = _utc_now()
+        self.last_blocked_at = last_blocked_at
+        self.risk_level = risk_level
+        self.suggested_max_videos = suggested_max_videos
+        self._touch()
 
 
 @dataclass
@@ -264,6 +427,9 @@ class SessionState:
     outputs: list[SessionOutput] = field(default_factory=list)
     video_errors: list[SessionVideoError] = field(default_factory=list)
     events: list[SessionEvent] = field(default_factory=list)
+    resume: SessionResumeState = field(default_factory=SessionResumeState)
+    block_history: list[SessionBlockRecord] = field(default_factory=list)
+    run_context: SessionRunContext = field(default_factory=SessionRunContext)
     summarization: SessionSummarizationState = field(default_factory=SessionSummarizationState)
     created_at: str = field(default_factory=_utc_now)
     updated_at: str = field(default_factory=_utc_now)
@@ -289,7 +455,11 @@ class SessionState:
         self._touch()
 
     def mark_running(self, *, total=None, message=None):
+        self.cancel_requested = False
+        self.error = None
+        self.error_info = None
         self.status = SessionStatus.RUNNING
+        self.run_context.clear()
         self.add_event(status=self.status.value, total=total, message=message)
 
     def record_progress(self, *, current, total=None, video_title=None, message=None, status="downloading"):
@@ -301,16 +471,22 @@ class SessionState:
             message=message,
         )
 
-    def add_output(self, *, filename, path, title, kind="transcript", status="ready"):
-        self.outputs.append(
-            SessionOutput(
-                filename=filename,
-                path=path,
-                title=title,
-                kind=kind,
-                status=status,
-            )
+    def add_output(self, *, filename, path, title, kind="transcript", status="ready", source_id=None):
+        output = SessionOutput(
+            filename=filename,
+            path=path,
+            title=title,
+            kind=kind,
+            status=status,
+            source_id=source_id,
         )
+        for index, existing in enumerate(self.outputs):
+            if existing.filename == filename:
+                self.outputs[index] = output
+                self._touch()
+                return
+
+        self.outputs.append(output)
         self._touch()
 
     def add_video_error(self, *, code, title, message, retriable=False, scope="video", url=None, details=None):
@@ -332,7 +508,9 @@ class SessionState:
             self.output_dir = output_dir
 
         self.cancel_requested = False
-        self.status = SessionStatus.PARTIAL_FAILURE if self.video_errors else SessionStatus.DONE
+        self.error = None
+        self.error_info = None
+        self.status = SessionStatus.PARTIAL_FAILURE if self.video_errors or self.resume.can_resume else SessionStatus.DONE
         self.add_event(status=self.status.value, message=message)
 
     def mark_failed(self, message, *, code="PROCESSING_ERROR", retriable=False, scope="global", details=None):
@@ -374,6 +552,108 @@ class SessionState:
         )
         self.status = SessionStatus.CANCELLED
         self.add_event(status=self.status.value, message=message)
+
+    def set_resume_checkpoint(
+        self,
+        *,
+        reason_code,
+        message,
+        cooldown_seconds,
+        resume_after,
+        blocked_at,
+        total_videos,
+        completed_videos,
+        remaining_videos,
+        block_count=0,
+        risk_level=None,
+        suggested_max_videos=None,
+        warning_message=None,
+        resume_strategy=None,
+        original_error_message=None,
+    ):
+        self.resume.configure(
+            reason_code=reason_code,
+            message=message,
+            cooldown_seconds=cooldown_seconds,
+            resume_after=resume_after,
+            blocked_at=blocked_at,
+            total_videos=total_videos,
+            completed_videos=completed_videos,
+            remaining_videos=remaining_videos,
+            block_count=block_count,
+            risk_level=risk_level,
+            suggested_max_videos=suggested_max_videos,
+            warning_message=warning_message,
+            resume_strategy=resume_strategy,
+            original_error_message=original_error_message,
+        )
+        self._touch()
+
+    def clear_resume(self):
+        self.resume.clear()
+        self._touch()
+
+    def add_block_record(
+        self,
+        *,
+        reason_code,
+        blocked_at,
+        cooldown_seconds,
+        completed_videos,
+        total_videos,
+        remaining_videos,
+        risk_level=None,
+        suggested_max_videos=None,
+        resume_strategy=None,
+        message=None,
+        warning_message=None,
+        original_error_message=None,
+    ):
+        self.block_history.append(
+            SessionBlockRecord(
+                reason_code=reason_code,
+                blocked_at=blocked_at,
+                cooldown_seconds=cooldown_seconds,
+                completed_videos=completed_videos,
+                total_videos=total_videos,
+                remaining_videos=remaining_videos,
+                risk_level=risk_level,
+                suggested_max_videos=suggested_max_videos,
+                resume_strategy=resume_strategy,
+                message=message,
+                warning_message=warning_message,
+                original_error_message=original_error_message,
+            )
+        )
+        self._touch()
+
+    def set_resume_run_context(
+        self,
+        *,
+        resumed_from_video,
+        completed_videos_before_resume,
+        total_videos,
+        pending_videos,
+        next_video_title,
+        resume_strategy=None,
+        message=None,
+        last_blocked_at=None,
+        risk_level=None,
+        suggested_max_videos=None,
+    ):
+        self.run_context.configure_resume(
+            resumed_from_video=resumed_from_video,
+            completed_videos_before_resume=completed_videos_before_resume,
+            total_videos=total_videos,
+            pending_videos=pending_videos,
+            next_video_title=next_video_title,
+            resume_strategy=resume_strategy,
+            message=message,
+            last_blocked_at=last_blocked_at,
+            risk_level=risk_level,
+            suggested_max_videos=suggested_max_videos,
+        )
+        self._touch()
 
     def queue_summarization(
         self,
@@ -467,11 +747,107 @@ class SessionState:
         payload["status"] = self.status.value
         return payload
 
+    @classmethod
+    def from_dict(cls, payload):
+        resume_payload = payload.get("resume") or {}
+        summarization_payload = payload.get("summarization") or {}
+
+        return cls(
+            session_id=payload["session_id"],
+            channel_url=payload["channel_url"],
+            option=payload["option"],
+            value=payload["value"],
+            language=payload.get("language", "en"),
+            consolidate=payload.get("consolidate", False),
+            status=SessionStatus(payload.get("status", SessionStatus.QUEUED.value)),
+            cancel_requested=payload.get("cancel_requested", False),
+            current=payload.get("current", 0),
+            total=payload.get("total", 0),
+            output_dir=payload.get("output_dir"),
+            error=payload.get("error"),
+            error_info=SessionError(**payload["error_info"]) if payload.get("error_info") else None,
+            outputs=[SessionOutput(**output) for output in payload.get("outputs", [])],
+            video_errors=[SessionVideoError(**error) for error in payload.get("video_errors", [])],
+            events=[SessionEvent(**event) for event in payload.get("events", [])],
+            resume=SessionResumeState(**resume_payload),
+            block_history=[SessionBlockRecord(**record) for record in payload.get("block_history", [])],
+            run_context=SessionRunContext(**(payload.get("run_context") or {})),
+            summarization=SessionSummarizationState(
+                **{
+                    **summarization_payload,
+                    "outputs": [
+                        SessionOutput(**output) for output in summarization_payload.get("outputs", [])
+                    ],
+                    "errors": [
+                        SessionVideoError(**error) for error in summarization_payload.get("errors", [])
+                    ],
+                    "error_info": (
+                        SessionError(**summarization_payload["error_info"])
+                        if summarization_payload.get("error_info")
+                        else None
+                    ),
+                    "events": [
+                        SessionSummarizationEvent(**event)
+                        for event in summarization_payload.get("events", [])
+                    ],
+                }
+            ),
+            created_at=payload.get("created_at", _utc_now()),
+            updated_at=payload.get("updated_at", _utc_now()),
+        )
+
 
 class SessionStore:
-    def __init__(self):
+    def __init__(self, storage_path=None):
         self._sessions: dict[str, SessionState] = {}
         self._lock = Lock()
+        self._storage_path = os.path.abspath(storage_path or os.getenv(SESSION_STORE_PATH_ENV, DEFAULT_SESSION_STORE_PATH))
+        self._load_persisted_sessions()
+
+    def _persist_locked(self):
+        target_dir = os.path.dirname(self._storage_path)
+        if target_dir:
+            os.makedirs(target_dir, exist_ok=True)
+
+        payload = {
+            "sessions": [session.to_dict() for session in self._sessions.values()],
+        }
+        fd, temp_path = tempfile.mkstemp(
+            prefix="session_store_",
+            suffix=".json.tmp",
+            dir=target_dir or None,
+        )
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=True)
+        try:
+            os.replace(temp_path, self._storage_path)
+        except PermissionError:
+            with open(self._storage_path, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=True)
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+
+    def _load_persisted_sessions(self):
+        if not os.path.isfile(self._storage_path):
+            return
+
+        try:
+            with open(self._storage_path, "r", encoding="utf-8") as handle:
+                payload = json.load(handle)
+        except (OSError, ValueError, json.JSONDecodeError):
+            return
+
+        sessions = {}
+        for session_payload in payload.get("sessions", []):
+            try:
+                session = SessionState.from_dict(session_payload)
+            except Exception:
+                continue
+            sessions[session.session_id] = session
+
+        self._sessions = sessions
 
     def _with_session(self, session_id, callback):
         with self._lock:
@@ -479,6 +855,7 @@ class SessionStore:
             if session is None:
                 return None
             callback(session)
+            self._persist_locked()
             return session
 
     def create(self, *, channel_url, option, value, language="en", consolidate=False):
@@ -492,6 +869,7 @@ class SessionStore:
         )
         with self._lock:
             self._sessions[session.session_id] = session
+            self._persist_locked()
         return session
 
     def get(self, session_id):
@@ -527,10 +905,17 @@ class SessionStore:
             ),
         )
 
-    def add_output(self, session_id, *, filename, path, title, kind="transcript", status="ready"):
+    def add_output(self, session_id, *, filename, path, title, kind="transcript", status="ready", source_id=None):
         return self._with_session(
             session_id,
-            lambda session: session.add_output(filename=filename, path=path, title=title, kind=kind, status=status),
+            lambda session: session.add_output(
+                filename=filename,
+                path=path,
+                title=title,
+                kind=kind,
+                status=status,
+                source_id=source_id,
+            ),
         )
 
     def add_video_error(self, session_id, *, code, title, message, retriable=False, scope="video", url=None, details=None):
@@ -569,6 +954,114 @@ class SessionStore:
         return self._with_session(
             session_id,
             lambda session: session.mark_cancelled(message=message, output_dir=output_dir),
+        )
+
+    def set_resume_checkpoint(
+        self,
+        session_id,
+        *,
+        reason_code,
+        message,
+        cooldown_seconds,
+        resume_after,
+        blocked_at,
+        total_videos,
+        completed_videos,
+        remaining_videos,
+        block_count=0,
+        risk_level=None,
+        suggested_max_videos=None,
+        warning_message=None,
+        resume_strategy=None,
+        original_error_message=None,
+    ):
+        return self._with_session(
+            session_id,
+            lambda session: session.set_resume_checkpoint(
+                reason_code=reason_code,
+                message=message,
+                cooldown_seconds=cooldown_seconds,
+                resume_after=resume_after,
+                blocked_at=blocked_at,
+                total_videos=total_videos,
+                completed_videos=completed_videos,
+                remaining_videos=remaining_videos,
+                block_count=block_count,
+                risk_level=risk_level,
+                suggested_max_videos=suggested_max_videos,
+                warning_message=warning_message,
+                resume_strategy=resume_strategy,
+                original_error_message=original_error_message,
+            ),
+        )
+
+    def clear_resume(self, session_id):
+        return self._with_session(session_id, lambda session: session.clear_resume())
+
+    def add_block_record(
+        self,
+        session_id,
+        *,
+        reason_code,
+        blocked_at,
+        cooldown_seconds,
+        completed_videos,
+        total_videos,
+        remaining_videos,
+        risk_level=None,
+        suggested_max_videos=None,
+        resume_strategy=None,
+        message=None,
+        warning_message=None,
+        original_error_message=None,
+    ):
+        return self._with_session(
+            session_id,
+            lambda session: session.add_block_record(
+                reason_code=reason_code,
+                blocked_at=blocked_at,
+                cooldown_seconds=cooldown_seconds,
+                completed_videos=completed_videos,
+                total_videos=total_videos,
+                remaining_videos=remaining_videos,
+                risk_level=risk_level,
+                suggested_max_videos=suggested_max_videos,
+                resume_strategy=resume_strategy,
+                message=message,
+                warning_message=warning_message,
+                original_error_message=original_error_message,
+            ),
+        )
+
+    def set_resume_run_context(
+        self,
+        session_id,
+        *,
+        resumed_from_video,
+        completed_videos_before_resume,
+        total_videos,
+        pending_videos,
+        next_video_title,
+        resume_strategy=None,
+        message=None,
+        last_blocked_at=None,
+        risk_level=None,
+        suggested_max_videos=None,
+    ):
+        return self._with_session(
+            session_id,
+            lambda session: session.set_resume_run_context(
+                resumed_from_video=resumed_from_video,
+                completed_videos_before_resume=completed_videos_before_resume,
+                total_videos=total_videos,
+                pending_videos=pending_videos,
+                next_video_title=next_video_title,
+                resume_strategy=resume_strategy,
+                message=message,
+                last_blocked_at=last_blocked_at,
+                risk_level=risk_level,
+                suggested_max_videos=suggested_max_videos,
+            ),
         )
 
     def queue_summarization(
@@ -692,6 +1185,7 @@ class SessionStore:
     def clear(self):
         with self._lock:
             self._sessions.clear()
+            self._persist_locked()
 
 
 session_store = SessionStore()

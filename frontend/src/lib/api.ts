@@ -19,6 +19,12 @@ export type SummarizationMode = 'single' | 'selection' | 'channel'
 
 export type AIProviderName = 'ollama' | 'groq'
 
+export type SessionPendingVideo = {
+  id: string
+  title: string
+  url: string
+}
+
 export type SessionEvent = {
   status: string
   current: number
@@ -30,6 +36,12 @@ export type SessionEvent = {
 
 export type ProgressEventPayload = SessionEvent & {
   sessionId: string
+  cancel_requested?: boolean
+  error_info?: SessionError | null
+  outputs?: SessionOutput[]
+  video_errors?: SessionVideoError[]
+  resume?: SessionResumeSnapshot
+  run_context?: SessionRunContext
 }
 
 export type SummarizationEvent = {
@@ -59,6 +71,7 @@ export type SessionOutput = {
   title: string
   kind: string
   status: string
+  source_id?: string | null
 }
 
 export type SessionVideoError = {
@@ -77,6 +90,56 @@ export type SessionError = {
   retriable: boolean
   scope: string
   details?: Record<string, unknown> | null
+}
+
+export type SessionResumeSnapshot = {
+  can_resume: boolean
+  reason_code: string | null
+  message: string | null
+  cooldown_seconds: number | null
+  resume_after: string | null
+  blocked_at: string | null
+  total_videos: number
+  completed_videos: number
+  remaining_videos: SessionPendingVideo[]
+  block_count: number
+  risk_level: string | null
+  suggested_max_videos: number | null
+  warning_message: string | null
+  resume_strategy: string | null
+  original_error_message: string | null
+  updated_at: string
+}
+
+export type SessionBlockRecord = {
+  reason_code: string
+  blocked_at: string
+  cooldown_seconds: number
+  completed_videos: number
+  total_videos: number
+  remaining_videos: number
+  risk_level: string | null
+  suggested_max_videos: number | null
+  resume_strategy: string | null
+  message: string | null
+  warning_message: string | null
+  original_error_message: string | null
+}
+
+export type SessionRunContext = {
+  is_resume_run: boolean
+  resumed_from_video: number | null
+  completed_videos_before_resume: number
+  total_videos: number
+  pending_videos: number
+  next_video_title: string | null
+  resume_strategy: string | null
+  message: string | null
+  started_at: string | null
+  last_blocked_at: string | null
+  risk_level: string | null
+  suggested_max_videos: number | null
+  updated_at: string
 }
 
 export type SessionSummarizationSnapshot = {
@@ -120,6 +183,9 @@ export type SessionSnapshot = {
   outputs: SessionOutput[]
   video_errors: SessionVideoError[]
   events: SessionEvent[]
+  resume: SessionResumeSnapshot
+  block_history: SessionBlockRecord[]
+  run_context: SessionRunContext
   summarization: SessionSummarizationSnapshot
   created_at: string
   updated_at: string
@@ -140,6 +206,8 @@ export type ProcessSessionResponse = {
   session_id: string
 }
 
+export type ResumeSessionResponse = ProcessSessionResponse
+
 export type ResultsManifest = {
   sessionId: string
   session_id: string
@@ -148,6 +216,26 @@ export type ResultsManifest = {
   outputs: SessionOutput[]
   videoErrors: SessionVideoError[]
   error: SessionError | null
+  resume: {
+    can_resume: boolean
+    reason_code: string | null
+    message: string | null
+    cooldown_seconds: number | null
+    resume_after: string | null
+    completed_videos: number
+    total_videos: number
+    remaining_videos: number
+    next_video_title: string | null
+    block_count: number
+    risk_level: string | null
+    suggested_max_videos: number | null
+    warning_message: string | null
+    resume_strategy: string | null
+    original_error_message: string | null
+  }
+  runContext: SessionRunContext
+  blockHistoryCount: number
+  lastBlock: SessionBlockRecord | null
   summary: {
     current: number
     total: number
@@ -311,6 +399,12 @@ export async function startProcessing(payload: ProcessSessionRequest) {
 
 export async function cancelProcessing(sessionId: string) {
   return jsonRequest<ProcessSessionResponse>(`/cancel/${encodeURIComponent(sessionId)}`, {
+    method: 'POST',
+  })
+}
+
+export async function resumeProcessing(sessionId: string) {
+  return jsonRequest<ResumeSessionResponse>(`/resume/${encodeURIComponent(sessionId)}`, {
     method: 'POST',
   })
 }

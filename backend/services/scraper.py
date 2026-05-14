@@ -6,7 +6,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from youtube_transcript_api import YouTubeTranscriptApi
 
@@ -24,7 +24,9 @@ from backend.utils.validators import (
 DEFAULT_MONTHS_PLAYLIST_SCAN_LIMIT = 60
 DEFAULT_YT_DLP_SLEEP_REQUESTS_SECONDS = 0.75
 DEFAULT_INTER_VIDEO_DELAY_SECONDS = 1.25
+DEFAULT_REQUEST_BLOCKED_COOLDOWN_SECONDS = 1800
 TRANSCRIPTIONS_ROOT_DIR = "transcriptions"
+REQUEST_BLOCKED_COOLDOWN_SCHEDULE_SECONDS = (1800, 7200, 28800, 86400)
 
 
 class ProcessingCancelled(Exception):
@@ -39,6 +41,7 @@ class ProcessingResult:
     outputs: list[dict] = field(default_factory=list)
     video_errors: list[dict] = field(default_factory=list)
     message: str | None = None
+    resume_checkpoint: dict | None = None
 
 
 def _read_float_env(name, default):
@@ -53,6 +56,158 @@ def _read_int_env(name, default):
         return max(1, int(os.getenv(name, str(default))))
     except (TypeError, ValueError):
         return int(default)
+
+
+def _read_non_negative_int_env(name, default):
+    try:
+        return max(0, int(os.getenv(name, str(default))))
+    except (TypeError, ValueError):
+        return int(default)
+
+
+def _format_duration_label(total_seconds):
+    if total_seconds < 60:
+        return f"{total_seconds} second(s)"
+
+    minutes, seconds = divmod(total_seconds, 60)
+    if seconds == 0:
+        return f"{minutes} minute(s)"
+
+    return f"{minutes} minute(s) {seconds} second(s)"
+
+
+def _estimate_resume_cooldown(
+    *,
+    prior_block_history,
+    completed_videos,
+    total_videos,
+    remaining_videos,
+    preserve_existing_outputs,
+    configured_cooldown_seconds,
+):
+    block_count = len(prior_block_history) + 1
+    cooldown_seconds = REQUEST_BLOCKED_COOLDOWN_SCHEDULE_SECONDS[
+        min(block_count - 1, len(REQUEST_BLOCKED_COOLDOWN_SCHEDULE_SECONDS) - 1)
+    ]
+    cooldown_seconds = max(cooldown_seconds, configured_cooldown_seconds)
+
+    if completed_videos <= 1:
+        cooldown_seconds = max(cooldown_seconds, 7200)
+    elif completed_videos <= 3:
+        cooldown_seconds = max(cooldown_seconds, 3600)
+
+    if total_videos >= 20 or remaining_videos >= 12:
+        cooldown_seconds = max(cooldown_seconds, 7200)
+
+    if preserve_existing_outputs:
+        cooldown_seconds = max(cooldown_seconds, 7200)
+        if prior_block_history:
+            previous_completed = prior_block_history[-1].get("completed_videos", 0)
+            if completed_videos <= previous_completed + 1:
+                cooldown_seconds = max(cooldown_seconds, 28800)
+
+    return cooldown_seconds, block_count
+
+
+def _estimate_request_block_risk(*, completed_videos, total_videos, block_count):
+    if block_count >= 3 or completed_videos <= 1:
+        return "critical"
+    if block_count >= 2 or completed_videos <= 3 or total_videos >= 20:
+        return "high"
+    if completed_videos <= 8 or total_videos >= 10:
+        return "medium"
+    return "low"
+
+
+def _estimate_suggested_max_videos(*, completed_videos, total_videos, risk_level):
+    if risk_level == "critical":
+        return 3
+    if risk_level == "high":
+        return 5 if completed_videos <= 3 else min(8, max(4, completed_videos))
+    if risk_level == "medium":
+        return min(12, max(6, completed_videos))
+    return min(15, max(8, min(total_videos, completed_videos + 3)))
+
+
+def _build_request_block_checkpoint(
+    *,
+    blocked_at,
+    completed_videos,
+    total_videos,
+    remaining_videos,
+    prior_block_history,
+    preserve_existing_outputs,
+    configured_cooldown_seconds,
+    current_video_title,
+    original_error_message,
+):
+    cooldown_seconds, block_count = _estimate_resume_cooldown(
+        prior_block_history=prior_block_history,
+        completed_videos=completed_videos,
+        total_videos=total_videos,
+        remaining_videos=len(remaining_videos),
+        preserve_existing_outputs=preserve_existing_outputs,
+        configured_cooldown_seconds=configured_cooldown_seconds,
+    )
+    risk_level = _estimate_request_block_risk(
+        completed_videos=completed_videos,
+        total_videos=total_videos,
+        block_count=block_count,
+    )
+    suggested_max_videos = _estimate_suggested_max_videos(
+        completed_videos=completed_videos,
+        total_videos=total_videos,
+        risk_level=risk_level,
+    )
+    resume_after = blocked_at + timedelta(seconds=cooldown_seconds)
+    warning_message = (
+        "This cooldown is a heuristic estimate. YouTube does not expose the actual unblock time."
+    )
+
+    if risk_level == "critical":
+        warning_message = (
+            f"{warning_message} The IP looks heavily throttled. "
+            f"Keep the next retry to about {suggested_max_videos} video(s) or switch network/proxy."
+        )
+    elif risk_level == "high":
+        warning_message = (
+            f"{warning_message} Reduce the next retry to roughly {suggested_max_videos} video(s) "
+            "or a narrower date range."
+        )
+    else:
+        warning_message = (
+            f"{warning_message} To lower the risk, keep the next retry near {suggested_max_videos} video(s)."
+        )
+
+    if preserve_existing_outputs:
+        message = (
+            f"YouTube blocked transcript requests again after {completed_videos}/{total_videos} video(s). "
+            f"Wait about {_format_duration_label(cooldown_seconds)} before retrying. "
+            f"Resume will keep the {completed_videos} transcript(s) already saved and probe the next pending video first."
+        )
+    else:
+        message = (
+            f"YouTube blocked transcript requests after {completed_videos}/{total_videos} video(s). "
+            f"Wait about {_format_duration_label(cooldown_seconds)} and then resume from {current_video_title}. "
+            f"The next retry should target about {suggested_max_videos} video(s)."
+        )
+
+    return {
+        "reason_code": "REQUEST_BLOCKED",
+        "message": message,
+        "warning_message": warning_message,
+        "cooldown_seconds": cooldown_seconds,
+        "resume_after": resume_after.isoformat(),
+        "blocked_at": blocked_at.isoformat(),
+        "total_videos": total_videos,
+        "completed_videos": completed_videos,
+        "remaining_videos": remaining_videos,
+        "block_count": block_count,
+        "risk_level": risk_level,
+        "suggested_max_videos": suggested_max_videos,
+        "resume_strategy": "probe_then_continue",
+        "original_error_message": original_error_message,
+    }
 
 
 def _parse_upload_date(raw_value):
@@ -423,17 +578,34 @@ def process_channel_transcripts_detailed(
     cancel_check_fn=None,
     sleep_fn=None,
     inter_video_delay_seconds=None,
+    seed_videos=None,
+    preserve_existing_outputs=False,
+    progress_offset=0,
+    progress_total=None,
+    request_blocked_cooldown_seconds=None,
+    prior_block_history=None,
+    now_fn=None,
 ):
     get_channel_videos_fn = get_channel_videos_fn or get_channel_videos
     download_transcript_txt_fn = download_transcript_txt_fn or download_transcript_txt
     consolidate_txt_files_fn = consolidate_txt_files_fn or consolidate_txt_files
     cleanup_directories_fn = cleanup_directories_fn or cleanup_directories
     transcript_api_factory = transcript_api_factory or YouTubeTranscriptApi
+    prior_block_history = list(prior_block_history or [])
     sleep_fn = sleep_fn or time.sleep
+    now_fn = now_fn or (lambda: datetime.now(timezone.utc))
     inter_video_delay_seconds = (
         _read_float_env("YT_TRANSCRIPT_FETCH_DELAY_SECONDS", DEFAULT_INTER_VIDEO_DELAY_SECONDS)
         if inter_video_delay_seconds is None
         else max(0.0, inter_video_delay_seconds)
+    )
+    request_blocked_cooldown_seconds = (
+        _read_non_negative_int_env(
+            "YT_REQUEST_BLOCKED_COOLDOWN_SECONDS",
+            DEFAULT_REQUEST_BLOCKED_COOLDOWN_SECONDS,
+        )
+        if request_blocked_cooldown_seconds is None
+        else max(0, int(request_blocked_cooldown_seconds))
     )
 
     channel_name = extract_channel_name(channel_url)
@@ -449,38 +621,53 @@ def process_channel_transcripts_detailed(
     print(f"- VTT dir: {vtt_dir}")
 
     os.makedirs(vtt_dir, exist_ok=True)
-    cleanup_directories_fn(txt_dir)
+    if preserve_existing_outputs:
+        os.makedirs(txt_dir, exist_ok=True)
+    else:
+        cleanup_directories_fn(txt_dir)
 
     filters = select_video_filters(option, value)
 
-    print("Fetching channel videos...")
-    if cancel_check_fn and cancel_check_fn():
-        raise ProcessingCancelled("Processing was stopped by the user.")
+    if seed_videos is None:
+        print("Fetching channel videos...")
+        if cancel_check_fn and cancel_check_fn():
+            raise ProcessingCancelled("Processing was stopped by the user.")
 
-    videos = get_channel_videos_fn(
-        channel_url,
-        cancel_check_fn=cancel_check_fn,
-        sleep_fn=sleep_fn,
-        **filters,
-    )
+        videos = get_channel_videos_fn(
+            channel_url,
+            cancel_check_fn=cancel_check_fn,
+            sleep_fn=sleep_fn,
+            **filters,
+        )
+    else:
+        videos = list(seed_videos)
+        print(f"Resuming with {len(videos)} remaining video(s)")
 
     print("Downloading transcripts...")
     transcript_api = transcript_api_factory()
     saved_transcripts = 0
-    total_videos = len(videos)
+    batch_total = len(videos)
+    total_videos = progress_total if progress_total is not None else batch_total
     outputs = []
     video_errors = []
     completion_message = None
+    resume_checkpoint = None
 
     if progress_callback:
         progress_callback(
             status="downloading",
-            current=0,
+            current=progress_offset,
             total=total_videos,
-            message=f"Queued {total_videos} video(s) for processing.",
+            message=(
+                f"Resuming with {batch_total} remaining video(s). "
+                "Previously saved transcripts stay on disk and the next pending video is tested first."
+                if preserve_existing_outputs
+                else f"Queued {total_videos} video(s) for processing."
+            ),
         )
 
     for idx, video in enumerate(videos, 1):
+        absolute_index = progress_offset + idx
         if cancel_check_fn and cancel_check_fn():
             raise ProcessingCancelled("Processing was stopped by the user.")
 
@@ -501,6 +688,7 @@ def process_channel_transcripts_detailed(
                 "title": video["title"],
                 "kind": "transcript",
                 "status": "ready",
+                "source_id": video.get("id") or extract_video_id(video.get("url", "")),
             }
             outputs.append(output)
 
@@ -510,11 +698,22 @@ def process_channel_transcripts_detailed(
             if progress_callback:
                 progress_callback(
                     status="processing",
-                    current=idx,
+                    current=absolute_index,
                     total=total_videos,
                     video_title=video["title"],
-                    message=f"Processed {idx}/{total_videos} transcript(s).",
+                    message=f"Processed {absolute_index}/{total_videos} transcript(s).",
                 )
+                if preserve_existing_outputs and idx == 1 and batch_total > 1:
+                    progress_callback(
+                        status="running",
+                        current=absolute_index,
+                        total=total_videos,
+                        video_title=video["title"],
+                        message=(
+                            f"Resume probe succeeded on {video['title']}. "
+                            "Continuing with the remaining pending videos without re-scraping the saved ones."
+                        ),
+                    )
         except Exception as error:
             print(f"Error processing {video['url']}: {str(error)}")
             video_error = classify_exception(
@@ -523,6 +722,34 @@ def process_channel_transcripts_detailed(
                 title=video["title"],
                 url=video.get("url"),
             )
+
+            if video_error["code"] == "REQUEST_BLOCKED":
+                blocked_at = now_fn()
+                if blocked_at.tzinfo is None:
+                    blocked_at = blocked_at.replace(tzinfo=timezone.utc)
+                resume_checkpoint = _build_request_block_checkpoint(
+                    blocked_at=blocked_at,
+                    completed_videos=absolute_index - 1,
+                    total_videos=total_videos,
+                    remaining_videos=videos[idx - 1 :],
+                    prior_block_history=prior_block_history,
+                    preserve_existing_outputs=preserve_existing_outputs,
+                    configured_cooldown_seconds=request_blocked_cooldown_seconds,
+                    current_video_title=video["title"],
+                    original_error_message=video_error.get("details", {}).get("originalMessage")
+                    or str(error),
+                )
+                completion_message = resume_checkpoint["message"]
+                if progress_callback:
+                    progress_callback(
+                        status="error",
+                        current=absolute_index - 1,
+                        total=total_videos,
+                        video_title=video["title"],
+                        message=completion_message,
+                    )
+                break
+
             video_errors.append(video_error)
 
             if video_error_callback:
@@ -531,29 +758,19 @@ def process_channel_transcripts_detailed(
             if progress_callback:
                 progress_callback(
                     status="error",
-                    current=idx,
+                    current=absolute_index,
                     total=total_videos,
                     video_title=video["title"],
                     message=video_error["message"],
                 )
 
-            if video_error["code"] == "REQUEST_BLOCKED":
-                if saved_transcripts == 0:
-                    raise error
-
-                completion_message = (
-                    f"Stopped early after YouTube temporarily blocked more requests. "
-                    f"Saved {saved_transcripts} transcript(s) before the block."
-                )
-                break
-
-    if saved_transcripts == 0:
+    if saved_transcripts == 0 and resume_checkpoint is None:
         raise Exception("No transcripts were downloaded for the selected videos.")
 
     if cancel_check_fn and cancel_check_fn():
         raise ProcessingCancelled("Processing was stopped by the user.")
 
-    if consolidate:
+    if consolidate and resume_checkpoint is None:
         print("Consolidating files...")
         consolidated_file = "__CONSOLIDATED_TRANSCRIPTIONS.txt"
         consolidated_file_path = os.path.join(txt_dir, consolidated_file)
@@ -576,4 +793,5 @@ def process_channel_transcripts_detailed(
         outputs=outputs,
         video_errors=video_errors,
         message=completion_message,
+        resume_checkpoint=resume_checkpoint,
     )

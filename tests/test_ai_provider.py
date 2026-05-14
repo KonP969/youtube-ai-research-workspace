@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 from backend.services.ai_provider import (
     AIProviderConfigurationError,
+    complete_chat,
     get_ai_status,
     resolve_ai_provider_config,
 )
@@ -85,6 +86,36 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(payload["status"], "connected")
         self.assertEqual(captured["kwargs"]["timeout"], 5.0)
         self.assertEqual(captured["kwargs"]["max_retries"], 0)
+
+    def test_complete_chat_uses_longer_default_timeout_for_ollama(self):
+        captured = {}
+
+        class CapturingCompletions:
+            def create(self, **kwargs):
+                captured["create_kwargs"] = kwargs
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content='{"summary":"ok"}'))]
+                )
+
+        class CapturingClient:
+            def __init__(self, *args, **kwargs):
+                captured["kwargs"] = kwargs
+                self.chat = SimpleNamespace(completions=CapturingCompletions())
+
+        config = resolve_ai_provider_config(provider="ollama", model="qwen3:4b")
+        result = complete_chat(
+            config=config,
+            messages=[{"role": "user", "content": "test"}],
+            max_tokens=123,
+            response_format={"type": "json_object"},
+            client_factory=CapturingClient,
+        )
+
+        self.assertEqual(result, '{"summary":"ok"}')
+        self.assertEqual(captured["kwargs"]["timeout"], 900.0)
+        self.assertEqual(captured["kwargs"]["max_retries"], 0)
+        self.assertEqual(captured["create_kwargs"]["max_tokens"], 123)
+        self.assertEqual(captured["create_kwargs"]["response_format"], {"type": "json_object"})
 
 
 if __name__ == "__main__":

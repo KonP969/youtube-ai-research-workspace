@@ -13,7 +13,7 @@ def fake_token_counter(text):
 
 class ChunkerTests(unittest.TestCase):
     def test_determine_chunk_size_tokens_uses_provider_and_model_defaults(self):
-        self.assertEqual(determine_chunk_size_tokens(provider="ollama", model="qwen2.5:7b"), 4000)
+        self.assertEqual(determine_chunk_size_tokens(provider="ollama", model="qwen2.5:7b"), 1000)
         self.assertEqual(determine_chunk_size_tokens(provider="ollama", model="qwen2.5:14b"), 6000)
         self.assertEqual(determine_chunk_size_tokens(provider="groq", model="llama-3.3-70b-versatile"), 12000)
 

@@ -70,15 +70,11 @@ export default function SummarizeControls({
   onStart,
 }: SummarizeControlsProps) {
   return (
-    <section className="rounded-[1.75rem] border border-slate-200 bg-white p-5">
+    <section className="paper-panel paper-panel--strong p-4">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
-          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
-            Summaries
-          </p>
-          <h3 className="mt-2 text-lg font-semibold text-slate-950">
-            Choose the report scope
-          </h3>
+          <p className="editorial-label">Summaries</p>
+          <h3 className="mt-2 text-[15px] font-semibold text-slate-950">Choose the report scope</h3>
           <p className="mt-3 text-sm leading-6 text-slate-600">
             Current transcript selection controls the single and selected-group modes.
           </p>
@@ -101,11 +97,8 @@ export default function SummarizeControls({
               key={card.mode}
               type="button"
               onClick={() => onModeChange(card.mode)}
-              className={`rounded-[1.35rem] border px-4 py-4 text-left transition ${
-                isActive
-                  ? 'border-slate-950 bg-slate-950 text-white'
-                  : 'border-slate-200 bg-slate-50 text-slate-800 hover:border-slate-300 hover:bg-white'
-              }`}
+              className="option-card"
+              data-active={isActive}
             >
               <p className="text-sm font-semibold">{card.label}</p>
               <p className={`mt-2 text-xs leading-5 ${isActive ? 'text-slate-300' : 'text-slate-500'}`}>
@@ -116,34 +109,28 @@ export default function SummarizeControls({
         })}
       </div>
 
-      <div className="mt-5 grid gap-4 sm:grid-cols-3">
-        <article className="rounded-[1.35rem] border border-slate-200 bg-slate-50/80 p-4">
-          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
-            Transcript files
-          </p>
+      <div className="mt-4 grid gap-1 sm:grid-cols-3">
+        <article className="rounded-[8px] border border-[color:var(--border)] bg-slate-50/80 p-4">
+          <p className="editorial-label">Transcript files</p>
           <p className="mt-3 text-3xl font-semibold tracking-[-0.04em] text-slate-950">
             {transcriptCount}
           </p>
         </article>
-        <article className="rounded-[1.35rem] border border-slate-200 bg-slate-50/80 p-4">
-          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
-            Selected transcripts
-          </p>
+        <article className="rounded-[8px] border border-[color:var(--border)] bg-slate-50/80 p-4">
+          <p className="editorial-label">Selected transcripts</p>
           <p className="mt-3 text-3xl font-semibold tracking-[-0.04em] text-slate-950">
             {selectedTranscriptCount}
           </p>
         </article>
-        <article className="rounded-[1.35rem] border border-slate-200 bg-slate-50/80 p-4">
-          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
-            Existing summary files
-          </p>
+        <article className="rounded-[8px] border border-[color:var(--border)] bg-slate-50/80 p-4">
+          <p className="editorial-label">Existing summary files</p>
           <p className="mt-3 text-3xl font-semibold tracking-[-0.04em] text-slate-950">
             {summaryCount}
           </p>
         </article>
       </div>
 
-      <div className="mt-5 rounded-[1.35rem] border border-slate-200 bg-slate-50/80 p-4">
+      <div className="mt-4 rounded-[8px] border border-[color:var(--border)] bg-slate-50/80 p-4">
         <p className="text-sm leading-6 text-slate-600">
           {disabledReason ?? 'The current selection is valid. You can start the summary run now.'}
         </p>
@@ -151,7 +138,7 @@ export default function SummarizeControls({
           type="button"
           onClick={onStart}
           disabled={Boolean(disabledReason) || isStarting || summarizationStatus === 'queued' || summarizationStatus === 'running'}
-          className="mt-4 rounded-full bg-slate-950 px-5 py-3 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+          className="action-button action-button--primary mt-4"
         >
           {isStarting
             ? 'Starting summary...'

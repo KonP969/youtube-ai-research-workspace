@@ -50,6 +50,11 @@ def build_results_manifest(snapshot):
     transcript_outputs = get_transcript_outputs(snapshot)
     summary_outputs = get_summary_outputs(snapshot)
     summarization = snapshot.get("summarization") or {}
+    resume = snapshot.get("resume") or {}
+    run_context = snapshot.get("run_context") or {}
+    block_history = snapshot.get("block_history") or []
+    remaining_videos = resume.get("remaining_videos") or []
+    last_block = block_history[-1] if block_history else None
 
     return {
         "sessionId": snapshot["session_id"],
@@ -59,6 +64,26 @@ def build_results_manifest(snapshot):
         "outputs": snapshot["outputs"],
         "videoErrors": snapshot["video_errors"],
         "error": snapshot.get("error_info"),
+        "resume": {
+            "can_resume": resume.get("can_resume", False),
+            "reason_code": resume.get("reason_code"),
+            "message": resume.get("message"),
+            "cooldown_seconds": resume.get("cooldown_seconds"),
+            "resume_after": resume.get("resume_after"),
+            "completed_videos": resume.get("completed_videos", 0),
+            "total_videos": resume.get("total_videos", 0),
+            "remaining_videos": len(remaining_videos),
+            "next_video_title": remaining_videos[0].get("title") if remaining_videos else None,
+            "block_count": resume.get("block_count", 0),
+            "risk_level": resume.get("risk_level"),
+            "suggested_max_videos": resume.get("suggested_max_videos"),
+            "warning_message": resume.get("warning_message"),
+            "resume_strategy": resume.get("resume_strategy"),
+            "original_error_message": resume.get("original_error_message"),
+        },
+        "runContext": run_context,
+        "blockHistoryCount": len(block_history),
+        "lastBlock": last_block,
         "summary": {
             "current": snapshot["current"],
             "total": snapshot["total"],

@@ -30,9 +30,11 @@ import type {
 type ResultsPanelProps = {
   sessionId?: string
   snapshot: SessionSnapshot | null
+  onNewRun?: () => void
 }
 
 type StreamState = 'idle' | 'connecting' | 'live' | 'closed' | 'error'
+type WorkspaceTab = 'files' | 'ai'
 
 type SummarizationViewState = {
   status: SummarizationStatus
@@ -64,7 +66,9 @@ const requestedPreviewFilename = new URLSearchParams(window.location.search).get
 const summarizationEventNames = [
   'summarization_started',
   'video_summarizing',
+  'chunk_started',
   'chunk_processed',
+  'video_merging',
   'video_summarized',
   'aggregation_started',
   'summarization_done',
@@ -73,6 +77,28 @@ const summarizationEventNames = [
 const providerDefaultModels: Record<AIProviderName, string> = {
   ollama: 'qwen2.5:14b',
   groq: 'llama-3.3-70b-versatile',
+}
+
+function pickAvailableModel(
+  providerName: AIProviderName,
+  currentModel: string,
+  availableModels: string[] | undefined,
+) {
+  if (!availableModels?.length) {
+    return currentModel
+  }
+
+  const normalizedCurrentModel = currentModel.trim()
+  if (normalizedCurrentModel && availableModels.includes(normalizedCurrentModel)) {
+    return normalizedCurrentModel
+  }
+
+  const providerDefault = providerDefaultModels[providerName]
+  if (availableModels.includes(providerDefault)) {
+    return providerDefault
+  }
+
+  return availableModels[0]
 }
 
 function formatStatusLabel(value: string) {
@@ -88,23 +114,35 @@ function formatUpdatedAt(value: string | null | undefined) {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
 }
 
-function getStatusTone(status: string) {
-  if (status === 'done') {
-    return 'border-emerald-300 bg-emerald-100 text-emerald-900'
+function formatRemainingCooldownLong(value: string | null | undefined, nowMs: number) {
+  if (!value) {
+    return null
   }
-  if (status === 'partial_failure') {
-    return 'border-amber-300 bg-amber-100 text-amber-900'
+
+  const targetMs = new Date(value).getTime()
+  if (Number.isNaN(targetMs)) {
+    return null
   }
-  if (status === 'failed') {
-    return 'border-rose-300 bg-rose-100 text-rose-900'
+
+  const remainingSeconds = Math.ceil((targetMs - nowMs) / 1000)
+  if (remainingSeconds <= 0) {
+    return null
   }
-  if (status === 'cancelled') {
-    return 'border-slate-300 bg-slate-100 text-slate-700'
+
+  const hours = Math.floor(remainingSeconds / 3600)
+  const minutes = Math.floor((remainingSeconds % 3600) / 60)
+  const seconds = remainingSeconds % 60
+  const segments = []
+
+  if (hours > 0) {
+    segments.push(`${hours.toString()}h`)
   }
-  if (status === 'running' || status === 'processing' || status === 'downloading' || status === 'queued') {
-    return 'border-sky-300 bg-sky-100 text-sky-900'
+  if (minutes > 0 || hours > 0) {
+    segments.push(`${minutes.toString()}m`)
   }
-  return 'border-slate-300 bg-slate-100 text-slate-700'
+  segments.push(`${seconds.toString()}s`)
+
+  return segments.join(' ')
 }
 
 function triggerBlobDownload(blob: Blob, filename: string) {
@@ -217,9 +255,13 @@ function getSummarizationDisabledReason(
   transcriptCount: number,
   selectedTranscriptCount: number,
   mode: SummarizationMode,
+  resumeAvailable: boolean,
 ) {
   if (!terminalStatuses.has(sessionStatus)) {
     return 'Summaries unlock after transcript processing finishes.'
+  }
+  if (resumeAvailable) {
+    return 'Resume transcript collection before starting AI summaries.'
   }
   if (activeSummarizationStatuses.has(summarizationStatus)) {
     return 'A summary run is already in progress for this session.'
@@ -246,7 +288,7 @@ function getOutputSectionLabel(kind: string) {
   return 'Transcript'
 }
 
-export default function ResultsPanel({ sessionId = '', snapshot }: ResultsPanelProps) {
+export default function ResultsPanel({ sessionId = '', snapshot, onNewRun }: ResultsPanelProps) {
   const [manifest, setManifest] = useState<ResultsManifest | null>(null)
   const [isLoadingManifest, setIsLoadingManifest] = useState(false)
   const [manifestError, setManifestError] = useState<string | null>(null)
@@ -271,6 +313,8 @@ export default function ResultsPanel({ sessionId = '', snapshot }: ResultsPanelP
   const [summaryStreamState, setSummaryStreamState] = useState<StreamState>('idle')
   const [summaryStreamError, setSummaryStreamError] = useState<string | null>(null)
   const [liveSummarization, setLiveSummarization] = useState<SummarizationViewState | null>(null)
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('files')
+  const [cooldownNow, setCooldownNow] = useState(() => Date.now())
   const summarySourceRef = useRef<EventSource | null>(null)
   const isSummaryManualCloseRef = useRef(false)
   const hydratedSettingsRef = useRef(false)
@@ -286,7 +330,6 @@ export default function ResultsPanel({ sessionId = '', snapshot }: ResultsPanelP
   const transcriptSelectedFilenames = selectedFilenames.filter((filename) =>
     transcriptOutputNames.has(filename),
   )
-
   const snapshotSummarization = buildSummarizationViewFromSnapshot(snapshotForSession)
   const manifestSummarization = buildSummarizationViewFromManifest(manifest)
   const effectiveSummarization =
@@ -316,21 +359,53 @@ export default function ResultsPanel({ sessionId = '', snapshot }: ResultsPanelP
     manifest?.summary.summaryCount ??
     snapshotForSession?.outputs.filter((output) => summaryKinds.has(output.kind)).length ??
     0
+  const effectiveResume = snapshotForSession?.resume ?? null
+  const effectiveRunContext = snapshotForSession?.run_context ?? manifest?.runContext ?? null
+  const hasResumeCheckpoint = Boolean(effectiveResume?.can_resume ?? manifest?.resume.can_resume)
+  const resumeReasonCode = effectiveResume?.reason_code ?? manifest?.resume.reason_code ?? null
+  const hasResumableBlock = hasResumeCheckpoint && resumeReasonCode === 'REQUEST_BLOCKED'
   const videoErrorCount =
     manifest?.summary.videoErrorCount ?? snapshotForSession?.video_errors.length ?? 0
+  const resumeAfter = effectiveResume?.resume_after ?? manifest?.resume.resume_after ?? null
+  const remainingCooldown = formatRemainingCooldownLong(resumeAfter, cooldownNow)
+  const resumeMessage = effectiveResume?.message ?? manifest?.resume.message ?? null
+  const resumeWarningMessage =
+    effectiveResume?.warning_message ?? manifest?.resume.warning_message ?? null
+  const resumeOriginalError =
+    effectiveResume?.original_error_message ?? manifest?.resume.original_error_message ?? null
+  const resumeRiskLevel = effectiveResume?.risk_level ?? manifest?.resume.risk_level ?? null
+  const resumeSuggestedMaxVideos =
+    effectiveResume?.suggested_max_videos ?? manifest?.resume.suggested_max_videos ?? null
+  const resumeBlockCount = effectiveResume?.block_count ?? manifest?.resume.block_count ?? 0
+  const resumeRemainingVideos =
+    effectiveResume?.remaining_videos.length ?? manifest?.resume.remaining_videos ?? 0
+  const resumeNextVideoTitle =
+    effectiveResume?.remaining_videos[0]?.title ?? manifest?.resume.next_video_title ?? null
   const isTerminal = terminalStatuses.has(currentStatus as SessionStatus)
   const hasAllFailedState =
-    isTerminal && transcriptCount === 0 && (videoErrorCount > 0 || Boolean(manifest?.error))
-  const hasPartialFailureState = currentStatus === 'partial_failure'
+    isTerminal &&
+    !hasResumeCheckpoint &&
+    transcriptCount === 0 &&
+    (videoErrorCount > 0 || Boolean(manifest?.error))
+  const hasPartialFailureState = currentStatus === 'partial_failure' && !hasResumeCheckpoint
   const summarizationDisabledReason = getSummarizationDisabledReason(
     currentStatus as SessionStatus,
     effectiveSummarization.status,
     transcriptCount,
     transcriptSelectedFilenames.length,
     summaryMode,
+    hasResumeCheckpoint,
   )
   const settingsLocked =
     isStartingSummary || activeSummarizationStatuses.has(effectiveSummarization.status)
+  const previewForActiveTab =
+    activeTab === 'ai'
+      ? preview && summaryKinds.has(preview.kind)
+        ? preview
+        : null
+      : preview && !summaryKinds.has(preview.kind)
+        ? preview
+        : null
 
   function closeSummarizationStream() {
     isSummaryManualCloseRef.current = true
@@ -376,6 +451,11 @@ export default function ResultsPanel({ sessionId = '', snapshot }: ResultsPanelP
         apiKey.trim() || undefined,
       )
       setAiStatus(statusPayload)
+      const nextProvider = normalizeProviderName(statusPayload.provider) ?? provider
+      const nextModel = pickAvailableModel(nextProvider, model, statusPayload.availableModels)
+      if (nextModel !== model) {
+        setModel(nextModel)
+      }
     } catch (error) {
       setAiStatus(null)
 
@@ -474,8 +554,23 @@ export default function ResultsPanel({ sessionId = '', snapshot }: ResultsPanelP
     setSummaryStreamState('idle')
     setSummaryStreamError(null)
     setLiveSummarization(null)
+    setActiveTab('files')
     closeSummarizationStream()
   }, [sessionId])
+
+  useEffect(() => {
+    if (!hasResumableBlock || !resumeAfter) {
+      return
+    }
+
+    const intervalId = window.setInterval(() => {
+      setCooldownNow(Date.now())
+    }, 1000)
+
+    return () => {
+      window.clearInterval(intervalId)
+    }
+  }, [hasResumableBlock, resumeAfter])
 
   useEffect(() => {
     if (!sessionId) {
@@ -546,6 +641,20 @@ export default function ResultsPanel({ sessionId = '', snapshot }: ResultsPanelP
 
     void handlePreview(requestedOutput.filename)
   }, [manifest, preview?.filename, sessionId])
+
+  useEffect(() => {
+    if (activeSummarizationStatuses.has(effectiveSummarization.status)) {
+      setActiveTab('ai')
+    }
+  }, [effectiveSummarization.status])
+
+  useEffect(() => {
+    if (!preview) {
+      return
+    }
+
+    setActiveTab(summaryKinds.has(preview.kind) ? 'ai' : 'files')
+  }, [preview])
 
   useEffect(() => {
     if (!sessionId) {
@@ -701,13 +810,6 @@ export default function ResultsPanel({ sessionId = '', snapshot }: ResultsPanelP
     )
   }
 
-  function selectAllOutputs() {
-    if (!manifest) {
-      return
-    }
-    setSelectedFilenames(manifest.outputs.map((output) => output.filename))
-  }
-
   function clearSelection() {
     setSelectedFilenames([])
   }
@@ -722,218 +824,147 @@ export default function ResultsPanel({ sessionId = '', snapshot }: ResultsPanelP
   function renderOutputCard(output: SessionOutput) {
     const isSelected = selectedFilenames.includes(output.filename)
     const isPreviewActive = preview?.filename === output.filename
+    const isTranscript = transcriptKinds.has(output.kind)
 
     return (
       <article
         key={output.filename}
-        className={`rounded-[1.5rem] border p-4 transition ${
-          isPreviewActive ? 'border-sky-300 bg-sky-50' : 'border-slate-200 bg-slate-50/80'
+        className={`rounded-[8px] border px-3 py-2 transition ${
+          isPreviewActive
+            ? 'border-sky-300 bg-sky-50'
+            : isSelected
+              ? 'border-slate-300 bg-slate-50'
+              : 'border-[color:var(--border)] bg-white'
         }`}
       >
-        <div className="flex gap-3">
-          <input
-            type="checkbox"
-            checked={isSelected}
-            onChange={() => toggleSelection(output.filename)}
-            className="mt-1 h-4 w-4 rounded border-slate-300 text-slate-950 focus:ring-slate-950"
-          />
+        <div className="flex items-center gap-2.5">
+          {isTranscript ? (
+            <input
+              type="checkbox"
+              checked={isSelected}
+              onChange={() => toggleSelection(output.filename)}
+              className="h-4 w-4 rounded border-slate-300 text-slate-950 focus:ring-slate-950"
+            />
+          ) : null}
           <div className="min-w-0 flex-1">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-              <div className="min-w-0">
-                <p className="break-words text-sm font-semibold leading-6 text-slate-950">
-                  {output.title}
-                </p>
-                <p className="mt-2 break-all font-mono text-xs text-slate-500">{output.filename}</p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <span className="rounded-full border border-slate-300 bg-white px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-slate-600">
-                  {getOutputSectionLabel(output.kind)}
-                </span>
-                <span className="rounded-full border border-emerald-300 bg-emerald-100 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-emerald-900">
-                  {output.status}
-                </span>
-              </div>
-            </div>
-
-            <div className="mt-4 flex flex-wrap gap-3">
-              <button
-                type="button"
-                onClick={() => void handlePreview(output.filename)}
-                className="w-full rounded-full border border-sky-300 bg-sky-100 px-4 py-2 text-sm font-semibold text-sky-900 transition hover:bg-sky-200 sm:w-auto"
-              >
-                {isPreviewActive ? 'Refresh preview' : 'Read preview'}
-              </button>
-              <a
-                href={buildDownloadUrl(sessionId, output.filename)}
-                className="w-full rounded-full border border-slate-300 px-4 py-2 text-center text-sm font-semibold text-slate-700 transition hover:border-slate-400 hover:bg-white sm:w-auto"
-              >
-                Download file
-              </a>
-            </div>
+            <p className="truncate text-[13px] font-medium text-slate-950">{output.title}</p>
+            <p className="truncate font-mono text-[11px] text-slate-500">{output.filename}</p>
+          </div>
+          <span className={`pill-badge ${output.kind === 'summary_md' ? 'pill-badge--accent' : ''}`}>
+            {output.kind === 'summary_md' ? 'summary' : getOutputSectionLabel(output.kind)}
+          </span>
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handlePreview(output.filename)}
+              className="action-button border-transparent bg-transparent !px-0 text-slate-500 hover:!bg-transparent"
+            >
+              {isPreviewActive ? 'Close' : 'Preview'}
+            </button>
+            <a
+              href={buildDownloadUrl(sessionId, output.filename)}
+              className="action-button border-transparent bg-transparent !px-0 text-slate-500 hover:!bg-transparent"
+            >
+              Download
+            </a>
           </div>
         </div>
       </article>
     )
   }
 
-  function renderOutputGroup(
-    title: string,
-    description: string,
-    outputs: SessionOutput[],
-    emptyMessage: string,
-  ) {
+  function renderPreviewSection(emptyMessage: string) {
     return (
-      <div>
-        <div className="flex items-center justify-between gap-4">
-          <div className="min-w-0">
-            <p className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
-              {title}
-            </p>
-            <p className="mt-2 text-sm leading-6 text-slate-600">{description}</p>
-          </div>
-          <p className="text-xs uppercase tracking-[0.22em] text-slate-500">{outputs.length} files</p>
-        </div>
-
-        <div className="mt-4 space-y-3">
-          {outputs.length ? (
-            outputs.map((output) => renderOutputCard(output))
-          ) : (
-            <div className="rounded-[1.5rem] border border-dashed border-slate-300 bg-slate-50 px-4 py-5 text-sm leading-6 text-slate-600">
-              {emptyMessage}
+      <div className="mt-3">
+        <div className="my-0 h-px bg-[color:var(--border)]" />
+        <div className="mt-3">
+          <div className="mb-2 flex items-center justify-between">
+            <div className="text-[13px] font-semibold text-slate-950">
+              {previewForActiveTab?.title ?? 'Preview'}
             </div>
-          )}
+            {previewForActiveTab ? (
+              <button
+                type="button"
+                onClick={() => setPreview(null)}
+                className="action-button border-transparent bg-transparent !px-0 text-slate-500 hover:!bg-transparent"
+              >
+                Close
+              </button>
+            ) : null}
+          </div>
+          <SummaryViewer
+            preview={previewForActiveTab}
+            isLoading={isLoadingPreview}
+            error={previewError}
+            emptyMessage={emptyMessage}
+          />
         </div>
       </div>
     )
   }
 
   return (
-    <section className="rounded-[2rem] border border-slate-200 bg-white/90 p-5 shadow-[0_20px_70px_rgba(15,23,42,0.06)] sm:p-8">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0">
-          <p className="text-sm font-medium uppercase tracking-[0.24em] text-slate-500">
-            Results
-          </p>
-          <h2 className="mt-3 text-2xl font-semibold tracking-[-0.04em] text-slate-950">
-            Read, summarize, and download your outputs
-          </h2>
-          <p className="mt-3 max-w-2xl text-sm leading-6 text-slate-600">
-            Transcript files appear first. Once they are ready, you can generate AI summaries,
-            preview everything in the browser, and export the exact files you want.
-          </p>
+    <div className="app-frame">
+      <div className="mb-5 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-2">
+          <span className="brand-mark">
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+              <polygon points="3.5,2 8.5,5 3.5,8" fill="white" />
+            </svg>
+          </span>
+          <span className="text-[13px] font-semibold text-slate-500">Workspace</span>
+          <span className="pill-badge pill-badge--emerald">{formatStatusLabel(currentStatus)}</span>
         </div>
-
-        <div
-          className={`rounded-full border px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.2em] ${getStatusTone(
-            currentStatus,
-          )}`}
+        <button
+          type="button"
+          onClick={onNewRun}
+          className="action-button border-transparent bg-transparent !px-0 text-slate-500 hover:!bg-transparent"
         >
-          {formatStatusLabel(currentStatus)}
-        </div>
+          ← New scrape
+        </button>
       </div>
 
       {!sessionId ? (
-        <div className="mt-6 rounded-[1.75rem] border border-dashed border-slate-300 bg-slate-50 px-5 py-5 text-sm leading-6 text-slate-600">
+        <div className="mt-6 rounded-[12px] border border-dashed border-slate-300 bg-slate-50 px-5 py-5 text-sm leading-6 text-slate-600">
           Start a session above and this workspace will unlock automatically when transcripts become
           available.
         </div>
       ) : null}
 
       {sessionId ? (
-        <div className="mt-6 space-y-6">
-          <dl className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <div className="rounded-3xl border border-slate-200 bg-slate-50/80 p-4">
-              <dt className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
-                Transcript files
-              </dt>
-              <dd className="mt-3 text-2xl font-semibold text-slate-950">{transcriptCount}</dd>
+        <div className="space-y-3">
+          <dl className="metric-grid grid-cols-2 sm:grid-cols-4">
+            <div className="metric-card">
+              <dt className="metric-card__label">Transcript files</dt>
+              <dd className="metric-card__value">{transcriptCount}</dd>
             </div>
-            <div className="rounded-3xl border border-slate-200 bg-slate-50/80 p-4">
-              <dt className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
-                Summary files
-              </dt>
-              <dd className="mt-3 text-2xl font-semibold text-slate-950">{summaryCount}</dd>
+            <div className="metric-card">
+              <dt className="metric-card__label">Summary files</dt>
+              <dd className="metric-card__value">{summaryCount}</dd>
             </div>
-            <div className="rounded-3xl border border-slate-200 bg-slate-50/80 p-4">
-              <dt className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
-                Skipped videos
-              </dt>
-              <dd className="mt-3 text-2xl font-semibold text-slate-950">{videoErrorCount}</dd>
+            <div className="metric-card">
+              <dt className="metric-card__label">Skipped videos</dt>
+              <dd className="metric-card__value">{videoErrorCount}</dd>
             </div>
-            <div className="rounded-3xl border border-slate-200 bg-slate-50/80 p-4">
-              <dt className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
-                Last sync
-              </dt>
-              <dd className="mt-3 text-sm leading-6 text-slate-700">
-                {formatUpdatedAt(snapshotForSession?.updated_at)}
-              </dd>
+            <div className="metric-card">
+              <dt className="metric-card__label">Last sync</dt>
+              <dd className="metric-card__meta">{formatUpdatedAt(snapshotForSession?.updated_at)}</dd>
             </div>
           </dl>
-          <div className="flex flex-col gap-3 rounded-[1.75rem] border border-slate-200 bg-slate-50/80 p-5 lg:flex-row lg:items-center lg:justify-between">
-            <div className="text-sm leading-6 text-slate-600">
-              {isLoadingManifest
-                ? 'Refreshing your files...'
-                : outputCount
-                  ? 'Your output files are ready below. Preview them first or export everything in one go.'
-                  : isTerminal
-                    ? 'This run finished without ready transcript files. Check the skipped videos section below.'
-                    : 'Waiting for the first transcript file to appear.'}
-            </div>
 
-            <div className="flex flex-wrap gap-3">
-              <button
-                type="button"
-                onClick={() => setRefreshNonce((current) => current + 1)}
-                disabled={isLoadingManifest}
-                className="w-full rounded-full border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 transition hover:border-slate-400 hover:bg-white disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
-              >
-                {isLoadingManifest ? 'Refreshing...' : 'Refresh files'}
-              </button>
-              <button
-                type="button"
-                onClick={selectAllOutputs}
-                disabled={!manifest?.outputs.length}
-                className="w-full rounded-full border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 transition hover:border-slate-400 hover:bg-white disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
-              >
-                Select all
-              </button>
-              <button
-                type="button"
-                onClick={clearSelection}
-                disabled={!selectedFilenames.length}
-                className="w-full rounded-full border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 transition hover:border-slate-400 hover:bg-white disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
-              >
-                Clear selection
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleArchiveDownload('selected')}
-                disabled={!selectedFilenames.length || isDownloadingArchive}
-                className="w-full rounded-full border border-amber-300 bg-amber-100 px-4 py-2 text-sm font-semibold text-amber-900 transition hover:bg-amber-200 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
-              >
-                {isDownloadingArchive
-                  ? 'Preparing ZIP...'
-                  : `Download selected (${selectedFilenames.length})`}
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleArchiveDownload('all')}
-                disabled={!manifest?.outputs.length || isDownloadingArchive}
-                className="w-full rounded-full bg-slate-950 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
-              >
-                Download everything
-              </button>
-            </div>
+          <div className="text-[13px] text-slate-500">
+            {isLoadingManifest
+              ? 'Refreshing your files...'
+              : outputCount
+                ? 'Your output files are ready below. Preview or export them from the workspace card.'
+                : isTerminal
+                  ? 'This run finished without ready transcript files. Check the notes below.'
+                  : 'Waiting for the first transcript file to appear.'}
           </div>
 
           {hasAllFailedState ? (
-            <div className="rounded-[1.75rem] border border-rose-300 bg-rose-50 p-5">
-              <p className="text-xs font-semibold uppercase tracking-[0.22em] text-rose-800">
-                No transcripts saved
-              </p>
-              <h3 className="mt-2 text-lg font-semibold text-rose-950">
-                This run finished without any downloadable transcript files.
-              </h3>
+            <div className="rounded-[12px] border border-rose-300 bg-rose-50 px-4 py-4">
+              <p className="editorial-label text-rose-800">No transcripts saved</p>
               <p className="mt-3 text-sm leading-6 text-rose-900">
                 Review the skipped videos below and retry with a smaller range or a channel that has
                 usable subtitles.
@@ -942,10 +973,8 @@ export default function ResultsPanel({ sessionId = '', snapshot }: ResultsPanelP
           ) : null}
 
           {hasPartialFailureState ? (
-            <div className="rounded-[1.75rem] border border-amber-300 bg-amber-50 p-5">
-              <p className="text-xs font-semibold uppercase tracking-[0.22em] text-amber-800">
-                Partial results
-              </p>
+            <div className="rounded-[12px] border border-amber-300 bg-amber-50 px-4 py-4">
+              <p className="editorial-label text-amber-800">Partial results</p>
               <p className="mt-3 text-sm leading-6 text-amber-900">
                 Some transcript files are ready, but at least one video was skipped. You can still
                 preview, summarize, and download the successful files.
@@ -953,206 +982,298 @@ export default function ResultsPanel({ sessionId = '', snapshot }: ResultsPanelP
             </div>
           ) : null}
 
+          {hasResumableBlock ? (
+            <div className="rounded-[12px] border border-amber-300 bg-amber-50 px-4 py-4">
+              {effectiveRunContext?.is_resume_run ? (
+                <div className="mb-4 rounded-[8px] border border-orange-400 bg-orange-100 px-4 py-4 text-orange-950">
+                  <p className="editorial-label text-orange-800">Blocked again after resume</p>
+                  <p className="mt-2 text-sm leading-6">
+                    The resumed run hit another YouTube block. Existing transcript files were kept,
+                    and a fresh checkpoint was saved for the remaining queue.
+                  </p>
+                </div>
+              ) : null}
+
+              <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+                <div className="min-w-0">
+                  <p className="editorial-label text-amber-800">Cooldown recommended</p>
+                  <p className="mt-3 text-sm leading-6 text-amber-900">
+                    {resumeMessage ??
+                      'YouTube temporarily blocked transcript requests for this session.'}
+                  </p>
+                  <p className="mt-2 text-sm leading-6 text-amber-900">
+                    {resumeAfter
+                      ? `Resume becomes available from ${formatUpdatedAt(resumeAfter)}.`
+                      : 'Resume is available from the saved checkpoint.'}
+                    {resumeNextVideoTitle ? ` Next video: ${resumeNextVideoTitle}.` : ''}
+                    {resumeRemainingVideos
+                      ? ` Remaining videos in queue: ${resumeRemainingVideos.toString()}.`
+                      : ''}
+                  </p>
+                  {resumeWarningMessage ? (
+                    <p className="mt-2 text-sm leading-6 text-amber-900">{resumeWarningMessage}</p>
+                  ) : null}
+                  {resumeOriginalError ? (
+                    <p className="mt-2 text-xs leading-6 text-amber-800">
+                      Backend signal: {resumeOriginalError}
+                    </p>
+                  ) : null}
+                </div>
+                <div className="flex flex-col gap-2 lg:min-w-[16rem]">
+                  <div className="rounded-[8px] border border-amber-400 bg-white px-4 py-3 text-sm font-semibold text-amber-950">
+                    Resume from the last video
+                    {resumeNextVideoTitle ? `: ${resumeNextVideoTitle}` : ''}
+                  </div>
+                  <div className="rounded-[8px] border border-amber-300 bg-white px-4 py-3 text-sm text-amber-950">
+                    Risk: {formatStatusLabel(resumeRiskLevel ?? 'unknown')}
+                    {resumeSuggestedMaxVideos
+                      ? ` • Retry with about ${resumeSuggestedMaxVideos.toString()} video(s)`
+                      : ''}
+                    {resumeBlockCount ? ` • Block #${resumeBlockCount.toString()}` : ''}
+                  </div>
+                  <div className="rounded-[8px] border border-amber-300 bg-amber-100 px-4 py-3 text-sm font-semibold text-amber-950">
+                    {remainingCooldown
+                      ? `Cooldown countdown: ${remainingCooldown}`
+                      : 'Cooldown finished. Resume is available now.'}
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {effectiveRunContext?.is_resume_run &&
+          !hasResumeCheckpoint &&
+          !terminalStatuses.has(currentStatus as SessionStatus) ? (
+            <div className="rounded-[12px] border border-sky-300 bg-sky-50 px-4 py-4">
+              <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+                <div className="min-w-0">
+                  <p className="editorial-label text-sky-800">Resume in progress</p>
+                  <p className="mt-3 text-sm leading-6 text-sky-900">
+                    {effectiveRunContext.message ??
+                      'The session resumed from the saved checkpoint and is keeping the already saved transcripts.'}
+                  </p>
+                  <p className="mt-2 text-sm leading-6 text-sky-900">
+                    {effectiveRunContext.resumed_from_video
+                      ? `Restart point: video ${effectiveRunContext.resumed_from_video.toString()} of ${effectiveRunContext.total_videos.toString()}. `
+                      : ''}
+                    {effectiveRunContext.completed_videos_before_resume
+                      ? `Already saved transcripts kept: ${effectiveRunContext.completed_videos_before_resume.toString()}. `
+                      : ''}
+                    {effectiveRunContext.next_video_title
+                      ? `Probe video: ${effectiveRunContext.next_video_title}.`
+                      : ''}
+                  </p>
+                </div>
+                <div className="rounded-[8px] border border-sky-300 bg-white px-4 py-3 text-sm text-sky-950">
+                  Risk: {formatStatusLabel(effectiveRunContext.risk_level ?? 'unknown')}
+                  {effectiveRunContext.suggested_max_videos
+                    ? ` • Safer future range: ${effectiveRunContext.suggested_max_videos.toString()} video(s)`
+                    : ''}
+                </div>
+              </div>
+            </div>
+          ) : null}
+
           {manifestError ? (
-            <p className="rounded-[1.5rem] border border-rose-300 bg-rose-50 px-4 py-4 text-sm text-rose-800">
+            <p className="rounded-[10px] border border-rose-300 bg-rose-50 px-4 py-4 text-sm text-rose-800">
               {manifestError}
             </p>
           ) : null}
 
           {downloadError ? (
-            <p className="rounded-[1.5rem] border border-rose-300 bg-rose-50 px-4 py-4 text-sm text-rose-800">
+            <p className="rounded-[10px] border border-rose-300 bg-rose-50 px-4 py-4 text-sm text-rose-800">
               {downloadError}
             </p>
           ) : null}
 
-          <div className="grid gap-6 xl:grid-cols-[1.02fr_0.98fr]">
-            <ProviderSettings
-              provider={provider}
-              model={model}
-              baseUrl={baseUrl}
-              apiKey={apiKey}
-              chunkSizeTokens={chunkSizeTokens}
-              aiStatus={aiStatus}
-              statusError={aiStatusError}
-              isChecking={isCheckingAiStatus}
-              disabled={settingsLocked}
-              onProviderChange={handleProviderChange}
-              onModelChange={setModel}
-              onBaseUrlChange={setBaseUrl}
-              onApiKeyChange={setApiKey}
-              onChunkSizeTokensChange={setChunkSizeTokens}
-              onCheckStatus={() => void checkAiStatus()}
-            />
+          <div className="paper-panel p-4">
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <div className="section-tabs">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('files')}
+                  className="section-tab"
+                  data-active={activeTab === 'files'}
+                >
+                  Transcripts
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('ai')}
+                  className="section-tab"
+                  data-active={activeTab === 'ai'}
+                >
+                  AI summaries
+                </button>
+              </div>
 
-            <div className="space-y-6">
-              <SummarizeControls
-                mode={summaryMode}
-                transcriptCount={transcriptCount}
-                selectedTranscriptCount={transcriptSelectedFilenames.length}
-                summaryCount={summaryCount}
-                summarizationStatus={effectiveSummarization.status}
-                isStarting={isStartingSummary}
-                disabledReason={summarizationDisabledReason}
-                onModeChange={setSummaryMode}
-                onStart={() => void handleStartSummarization()}
-              />
-
-              <SummarizationProgress
-                status={effectiveSummarization.status}
-                stage={effectiveSummarization.stage}
-                mode={effectiveSummarization.mode}
-                provider={effectiveSummarization.provider}
-                model={effectiveSummarization.model}
-                currentVideo={effectiveSummarization.currentVideo}
-                totalVideos={effectiveSummarization.totalVideos}
-                currentChunk={effectiveSummarization.currentChunk}
-                totalChunks={effectiveSummarization.totalChunks}
-                completedOutputs={effectiveSummarization.completedOutputs}
-                message={
-                  summaryStreamState === 'error'
-                    ? summaryStreamError
-                    : effectiveSummarization.message
-                }
-                error={effectiveSummarization.error}
-                updatedAt={effectiveSummarization.updatedAt}
-              />
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setRefreshNonce((current) => current + 1)}
+                  disabled={isLoadingManifest}
+                  className="action-button action-button--secondary"
+                >
+                  {isLoadingManifest ? 'Refreshing...' : 'Refresh'}
+                </button>
+                {selectedFilenames.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={clearSelection}
+                    className="action-button action-button--secondary"
+                  >
+                    Clear ({selectedFilenames.length})
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => void handleArchiveDownload(selectedFilenames.length > 0 ? 'selected' : 'all')}
+                  disabled={(!selectedFilenames.length && !manifest?.outputs.length) || isDownloadingArchive}
+                  className="action-button action-button--secondary"
+                >
+                  ↓ ZIP {selectedFilenames.length > 0 ? `(${selectedFilenames.length})` : 'all'}
+                </button>
+              </div>
             </div>
-          </div>
 
-          {startSummaryError ? (
-            <p className="rounded-[1.5rem] border border-rose-300 bg-rose-50 px-4 py-4 text-sm text-rose-800">
-              {startSummaryError}
-            </p>
-          ) : null}
+            <div className="my-0 h-px bg-[color:var(--border)]" />
 
-          {summaryStreamError ? (
-            <p className="rounded-[1.5rem] border border-amber-300 bg-amber-50 px-4 py-4 text-sm text-amber-900">
-              {summaryStreamError}
-            </p>
-          ) : null}
-
-          <div className="grid gap-6 xl:grid-cols-[1.05fr_0.95fr]">
-            <section className="rounded-[1.75rem] border border-slate-200 bg-white p-5">
-              <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
-                    Files
-                  </p>
-                  <h3 className="mt-2 text-lg font-semibold text-slate-950">
-                    Outputs saved for this run
-                  </h3>
-                </div>
-                <p className="text-xs uppercase tracking-[0.22em] text-slate-500">
-                  {selectedFilenames.length} selected
-                </p>
-              </div>
-
-              <div className="mt-5 space-y-6">
-                {renderOutputGroup(
-                  'Transcripts',
-                  'Use these transcript files as the source material for AI summaries.',
-                  transcriptOutputs,
-                  isTerminal
-                    ? 'No transcript outputs were produced for this session.'
-                    : 'Transcript files will appear here as soon as the backend saves the first one.',
-                )}
-
-                {renderOutputGroup(
-                  'Summary reports',
-                  'Markdown and plain-text summary files appear here after each AI summary run.',
-                  summaryOutputs,
-                  'Summary files will appear here after you run the summarizer.',
-                )}
-              </div>
-            </section>
-
-            <section className="space-y-6">
-              <div className="rounded-[1.75rem] border border-slate-200 bg-white p-5">
-                <div className="flex items-center justify-between gap-4">
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
-                      Preview
-                    </p>
-                    <h3 className="mt-2 text-lg font-semibold text-slate-950">
-                      Read before downloading
-                    </h3>
+            {activeTab === 'files' ? (
+              <div className="mt-2">
+                {transcriptOutputs.length ? (
+                  <>
+                    <div className="mb-2 flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={transcriptSelectedFilenames.length === transcriptOutputs.length}
+                        onChange={() =>
+                          setSelectedFilenames(
+                            transcriptSelectedFilenames.length === transcriptOutputs.length
+                              ? []
+                              : transcriptOutputs.map((output) => output.filename),
+                          )
+                        }
+                      />
+                      <span className="text-[12px] text-slate-500">Select all</span>
+                    </div>
+                    <div className="space-y-1">{transcriptOutputs.map((output) => renderOutputCard(output))}</div>
+                  </>
+                ) : (
+                  <div className="mt-3 rounded-[8px] border border-dashed border-slate-300 bg-slate-50 px-4 py-5 text-sm leading-6 text-slate-600">
+                    {isTerminal
+                      ? 'No transcript outputs were produced for this session.'
+                      : 'Transcript files will appear here as soon as the backend saves the first one.'}
                   </div>
-                  {preview ? (
-                    <span className="rounded-full border border-slate-300 bg-slate-100 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-slate-700">
-                      {getOutputSectionLabel(preview.kind)}
-                    </span>
-                  ) : null}
-                </div>
+                )}
 
-                <SummaryViewer
-                  preview={preview}
-                  isLoading={isLoadingPreview}
-                  error={previewError}
-                  emptyMessage={
-                    hasAllFailedState
-                      ? 'No preview is available because this run ended without any saved transcript files.'
-                      : 'Choose any transcript or summary file on the left and open a preview before downloading it.'
-                  }
-                />
+                {previewForActiveTab ? (
+                  <div className="mt-3">
+                    <div className="my-0 h-px bg-[color:var(--border)]" />
+                    <div className="mt-3">
+                      <div className="mb-2 flex items-center justify-between">
+                        <div className="text-[13px] font-semibold text-slate-950">
+                          {previewForActiveTab.title}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setPreview(null)}
+                          className="action-button border-transparent bg-transparent !px-0 text-slate-500 hover:!bg-transparent"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                      <SummaryViewer
+                        preview={previewForActiveTab}
+                        isLoading={isLoadingPreview}
+                        error={previewError}
+                        emptyMessage="Choose a transcript file and open a preview."
+                      />
+                    </div>
+                  </div>
+                ) : null}
               </div>
+            ) : (
+              <div className="mt-3 space-y-6">
+                <ProviderSettings
+                  provider={provider}
+                  model={model}
+                  baseUrl={baseUrl}
+                  apiKey={apiKey}
+                  chunkSizeTokens={chunkSizeTokens}
+                  aiStatus={aiStatus}
+                  statusError={aiStatusError}
+                  isChecking={isCheckingAiStatus}
+                  disabled={settingsLocked}
+                  onProviderChange={handleProviderChange}
+                  onModelChange={setModel}
+                  onBaseUrlChange={setBaseUrl}
+                  onApiKeyChange={setApiKey}
+                  onChunkSizeTokensChange={setChunkSizeTokens}
+                  onCheckStatus={() => void checkAiStatus()}
+                />
 
-              <div className="rounded-[1.75rem] border border-slate-200 bg-white p-5">
-                <p className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
-                  Skipped videos
-                </p>
-                <h3 className="mt-2 text-lg font-semibold text-slate-950">
-                  Videos that could not be turned into transcripts
-                </h3>
+                <SummarizeControls
+                  mode={summaryMode}
+                  transcriptCount={transcriptCount}
+                  selectedTranscriptCount={transcriptSelectedFilenames.length}
+                  summaryCount={summaryCount}
+                  summarizationStatus={effectiveSummarization.status}
+                  isStarting={isStartingSummary}
+                  disabledReason={summarizationDisabledReason}
+                  onModeChange={setSummaryMode}
+                  onStart={() => void handleStartSummarization()}
+                />
 
-                {manifest?.error ? (
-                  <article className="mt-5 rounded-[1.5rem] border border-rose-300 bg-rose-50 p-4">
-                    <p className="text-sm font-semibold text-rose-900">{manifest.error.code}</p>
-                    <p className="mt-2 text-sm leading-6 text-rose-800">{manifest.error.message}</p>
-                  </article>
+                <SummarizationProgress
+                  status={effectiveSummarization.status}
+                  stage={effectiveSummarization.stage}
+                  mode={effectiveSummarization.mode}
+                  provider={effectiveSummarization.provider}
+                  model={effectiveSummarization.model}
+                  currentVideo={effectiveSummarization.currentVideo}
+                  totalVideos={effectiveSummarization.totalVideos}
+                  currentChunk={effectiveSummarization.currentChunk}
+                  totalChunks={effectiveSummarization.totalChunks}
+                  completedOutputs={effectiveSummarization.completedOutputs}
+                  message={
+                    summaryStreamState === 'error'
+                      ? summaryStreamError
+                      : effectiveSummarization.message
+                  }
+                  error={effectiveSummarization.error}
+                  updatedAt={effectiveSummarization.updatedAt}
+                />
+
+                {startSummaryError ? (
+                  <p className="rounded-[10px] border border-rose-300 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+                    {startSummaryError}
+                  </p>
                 ) : null}
 
-                <div className="mt-5 space-y-3">
-                  {manifest?.videoErrors.length ? (
-                    manifest.videoErrors.map((error, index) => (
-                      <article
-                        key={`${error.code}-${error.title}-${index.toString()}`}
-                        className="rounded-[1.5rem] border border-amber-300 bg-amber-50 p-4"
-                      >
-                        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                          <div>
-                            <p className="text-sm font-semibold text-amber-950">{error.title}</p>
-                            <p className="mt-2 text-xs font-semibold uppercase tracking-[0.2em] text-amber-800">
-                              {error.code}
-                            </p>
-                            <p className="mt-3 text-sm leading-6 text-amber-900">{error.message}</p>
-                            {error.url ? (
-                              <a
-                                href={error.url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="mt-3 inline-flex text-sm font-semibold text-amber-900 underline decoration-amber-400 underline-offset-4"
-                              >
-                                Open source video
-                              </a>
-                            ) : null}
-                          </div>
-                          <span className="rounded-full border border-amber-300 bg-white px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-amber-900">
-                            {error.retriable ? 'Retriable' : 'Not retriable'}
-                          </span>
-                        </div>
-                      </article>
-                    ))
-                  ) : (
-                    <div className="rounded-[1.5rem] border border-dashed border-slate-300 bg-slate-50 px-4 py-5 text-sm leading-6 text-slate-600">
-                      No skipped videos were reported for this run.
-                    </div>
-                  )}
-                </div>
+                {summaryStreamError ? (
+                  <p className="rounded-[10px] border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                    {summaryStreamError}
+                  </p>
+                ) : null}
+
+                {summaryOutputs.length ? (
+                  <div className="space-y-1">{summaryOutputs.map((output) => renderOutputCard(output))}</div>
+                ) : (
+                  <div className="rounded-[8px] border border-dashed border-slate-300 bg-slate-50 px-4 py-5 text-sm leading-6 text-slate-600">
+                    {hasResumeCheckpoint
+                      ? 'Resume transcript collection first. Summary files will appear here after the AI run.'
+                      : 'Summary files will appear here after you run the summarizer.'}
+                  </div>
+                )}
+
+                {previewForActiveTab
+                  ? renderPreviewSection('Choose a summary file and open a preview.')
+                  : null}
               </div>
-            </section>
+            )}
           </div>
         </div>
       ) : null}
-    </section>
+    </div>
   )
 }

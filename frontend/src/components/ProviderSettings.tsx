@@ -69,26 +69,26 @@ export default function ProviderSettings({
     (name): name is AIProviderName => name === 'ollama' || name === 'groq',
   )
   const availableModels = aiStatus?.availableModels ?? []
+  const hasAvailableModels = availableModels.length > 0
+  const selectedModelIsAvailable = availableModels.includes(model)
   const requiresApiKey = providerEntry?.requiresApiKey ?? provider === 'groq'
   const statusTone = getStatusTone(aiStatus?.status)
   const details = statusError ?? aiStatus?.details ?? 'Check the provider before starting a summary run.'
 
   return (
-    <section className="rounded-[1.75rem] border border-slate-200 bg-white p-5">
+    <section className="paper-panel paper-panel--strong p-4">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
-          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
-            AI provider
-          </p>
-          <h3 className="mt-2 text-lg font-semibold text-slate-950">
-            Configure the model before summarizing
-          </h3>
+          <p className="editorial-label">AI provider</p>
+          <h3 className="mt-2 text-[15px] font-semibold text-slate-950">Configure the model</h3>
           <p className="mt-3 text-sm leading-6 text-slate-600">
             Settings stay only in this browser session. API keys are never persisted in the app.
           </p>
         </div>
 
-        <div className={`rounded-full border px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.2em] ${statusTone}`}>
+        <div
+          className={`rounded-full border px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.2em] ${statusTone}`}
+        >
           {isChecking ? 'Checking' : aiStatus?.status ?? 'Not checked'}
         </div>
       </div>
@@ -102,11 +102,8 @@ export default function ProviderSettings({
               type="button"
               disabled={disabled}
               onClick={() => onProviderChange(option)}
-              className={`rounded-[1.35rem] border px-4 py-4 text-left transition ${
-                isActive
-                  ? 'border-slate-950 bg-slate-950 text-white'
-                  : 'border-slate-200 bg-slate-50 text-slate-800 hover:border-slate-300 hover:bg-white'
-              } disabled:cursor-not-allowed disabled:opacity-60`}
+              className="option-card disabled:cursor-not-allowed disabled:opacity-60"
+              data-active={isActive}
             >
               <p className="text-sm font-semibold">{providerLabels[option]}</p>
               <p className={`mt-2 text-xs leading-5 ${isActive ? 'text-slate-300' : 'text-slate-500'}`}>
@@ -119,36 +116,51 @@ export default function ProviderSettings({
         })}
       </div>
 
-      <div className="mt-5 grid gap-4 lg:grid-cols-2">
+      <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <label className="block">
-          <span className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
-            Model
-          </span>
-          <input
-            value={model}
-            list="summary-model-options"
-            onChange={(event) => onModelChange(event.target.value)}
-            disabled={disabled}
-            className="mt-2 w-full rounded-[1.1rem] border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 outline-none transition focus:border-slate-950 disabled:cursor-not-allowed disabled:opacity-60"
-            placeholder={providerEntry?.defaultModel ?? 'Use provider default model'}
-          />
-          <datalist id="summary-model-options">
-            {availableModels.map((option) => (
-              <option key={option} value={option} />
-            ))}
-          </datalist>
+          <span className="editorial-label">Model</span>
+          {hasAvailableModels ? (
+            <select
+              value={selectedModelIsAvailable ? model : ''}
+              onChange={(event) => onModelChange(event.target.value)}
+              disabled={disabled}
+              className="form-input mt-2 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {!selectedModelIsAvailable ? (
+                <option value="" disabled>
+                  Select an installed model
+                </option>
+              ) : null}
+              {availableModels.map((option) => (
+                <option key={option} value={option}>
+                  {option}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              value={model}
+              onChange={(event) => onModelChange(event.target.value)}
+              disabled={disabled}
+              className="form-input mt-2 disabled:cursor-not-allowed disabled:opacity-60"
+              placeholder={providerEntry?.defaultModel ?? 'Use provider default model'}
+            />
+          )}
+          <p className="mt-2 text-xs leading-5 text-slate-500">
+            {hasAvailableModels
+              ? 'Choose from models reported by the current provider.'
+              : 'Check the provider connection to load installed models.'}
+          </p>
         </label>
 
         <label className="block">
-          <span className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
-            Chunk size
-          </span>
+          <span className="editorial-label">Chunk size</span>
           <input
             value={chunkSizeTokens}
             onChange={(event) => onChunkSizeTokensChange(event.target.value)}
             disabled={disabled}
             inputMode="numeric"
-            className="mt-2 w-full rounded-[1.1rem] border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 outline-none transition focus:border-slate-950 disabled:cursor-not-allowed disabled:opacity-60"
+            className="form-input mt-2 disabled:cursor-not-allowed disabled:opacity-60"
             placeholder="Auto"
           />
           <p className="mt-2 text-xs leading-5 text-slate-500">
@@ -157,42 +169,38 @@ export default function ProviderSettings({
         </label>
 
         <label className="block lg:col-span-2">
-          <span className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
-            Base URL
-          </span>
+          <span className="editorial-label">Base URL</span>
           <input
             value={baseUrl}
             onChange={(event) => onBaseUrlChange(event.target.value)}
             disabled={disabled}
-            className="mt-2 w-full rounded-[1.1rem] border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 outline-none transition focus:border-slate-950 disabled:cursor-not-allowed disabled:opacity-60"
+            className="form-input mt-2 disabled:cursor-not-allowed disabled:opacity-60"
             placeholder="Leave blank to use the provider default"
           />
         </label>
 
         {requiresApiKey ? (
           <label className="block lg:col-span-2">
-            <span className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
-              API key
-            </span>
+            <span className="editorial-label">API key</span>
             <input
               value={apiKey}
               type="password"
               onChange={(event) => onApiKeyChange(event.target.value)}
               disabled={disabled}
-              className="mt-2 w-full rounded-[1.1rem] border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 outline-none transition focus:border-slate-950 disabled:cursor-not-allowed disabled:opacity-60"
+              className="form-input mt-2 disabled:cursor-not-allowed disabled:opacity-60"
               placeholder="Paste a Groq API key for this session"
             />
           </label>
         ) : null}
       </div>
 
-      <div className="mt-5 flex flex-col gap-3 rounded-[1.35rem] border border-slate-200 bg-slate-50/80 p-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="mt-4 flex flex-col gap-3 rounded-[8px] border border-[color:var(--border)] bg-slate-50/80 p-4 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-sm leading-6 text-slate-600">{details}</p>
         <button
           type="button"
           onClick={onCheckStatus}
           disabled={disabled || isChecking}
-          className="rounded-full border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 transition hover:border-slate-400 hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
+          className="action-button action-button--secondary"
         >
           {isChecking ? 'Checking...' : 'Check connection'}
         </button>

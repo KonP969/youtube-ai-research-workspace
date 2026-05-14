@@ -2,7 +2,7 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -282,6 +282,66 @@ class AppTests(unittest.TestCase):
         self.assertEqual(snapshot["status"], "queued")
         self.assertTrue(snapshot["consolidate"])
 
+    def test_api_process_rejects_month_scope_above_safe_video_limit(self):
+        with patch(
+            "app.get_channel_videos",
+            return_value=[
+                {
+                    "id": f"video-{index}",
+                    "title": f"Video {index}",
+                    "url": f"https://www.youtube.com/watch?v=video-{index}",
+                }
+                for index in range(1, 24)
+            ],
+        ), patch("app.start_session_processing") as start_mock:
+            with app_module.app.test_request_context(
+                "/api/process",
+                method="POST",
+                json={
+                    "channelUrl": "https://www.youtube.com/@cspenn",
+                    "option": "months",
+                    "value": 3,
+                },
+            ):
+                response, status_code = app_module.process_channel()
+
+        self.assertEqual(status_code, 409)
+        payload = response.get_json()
+        self.assertEqual(payload["code"], "MONTH_SCOPE_EXCEEDS_SAFE_LIMIT")
+        self.assertIn("23 videos", payload["message"])
+        self.assertEqual(payload["details"]["recommendedMaxVideos"], 20)
+        self.assertEqual(payload["details"]["suggestedMonths"], 2)
+        start_mock.assert_not_called()
+        self.assertEqual(session_store.all(), [])
+
+    def test_api_process_accepts_month_scope_within_safe_video_limit(self):
+        with patch(
+            "app.get_channel_videos",
+            return_value=[
+                {
+                    "id": f"video-{index}",
+                    "title": f"Video {index}",
+                    "url": f"https://www.youtube.com/watch?v=video-{index}",
+                }
+                for index in range(1, 13)
+            ],
+        ), patch("app.start_session_processing") as start_mock:
+            with app_module.app.test_request_context(
+                "/api/process",
+                method="POST",
+                json={
+                    "channelUrl": "https://www.youtube.com/@cspenn",
+                    "option": "months",
+                    "value": 3,
+                },
+            ):
+                response, status_code = app_module.process_channel()
+
+        self.assertEqual(status_code, 202)
+        payload = response.get_json()
+        self.assertEqual(payload["status"], "accepted")
+        start_mock.assert_called_once_with(payload["sessionId"])
+
     def test_api_status_returns_session_snapshot(self):
         session = session_store.create(
             channel_url="https://www.youtube.com/@cspenn",
@@ -444,6 +504,70 @@ class AppTests(unittest.TestCase):
         snapshot = session_store.get_snapshot(session.session_id)
         self.assertTrue(snapshot["cancel_requested"])
 
+    def test_api_resume_starts_background_job_when_checkpoint_exists(self):
+        session = session_store.create(
+            channel_url="https://www.youtube.com/@cspenn",
+            option="videos",
+            value=5,
+        )
+        session.set_resume_checkpoint(
+            reason_code="REQUEST_BLOCKED",
+            message="Resume later.",
+            cooldown_seconds=900,
+            resume_after=(datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
+            blocked_at=(datetime.now(timezone.utc) - timedelta(minutes=16)).isoformat(),
+            total_videos=5,
+            completed_videos=1,
+            remaining_videos=[
+                {
+                    "id": "video-2",
+                    "title": "Video 2",
+                    "url": "https://www.youtube.com/watch?v=video-2",
+                }
+            ],
+        )
+        session.mark_done(output_dir=os.path.join("transcriptions", "@cspenn_transcriptions_txt"), message="Blocked")
+
+        with patch("app.start_session_processing") as start_mock:
+            with app_module.app.test_request_context(f"/api/resume/{session.session_id}", method="POST"):
+                response, status_code = app_module.resume_session(session.session_id)
+
+        self.assertEqual(status_code, 202)
+        payload = response.get_json()
+        self.assertEqual(payload["status"], "accepted")
+        start_mock.assert_called_once_with(session.session_id)
+
+    def test_api_resume_rejects_active_cooldown(self):
+        session = session_store.create(
+            channel_url="https://www.youtube.com/@cspenn",
+            option="videos",
+            value=5,
+        )
+        session.set_resume_checkpoint(
+            reason_code="REQUEST_BLOCKED",
+            message="Resume later.",
+            cooldown_seconds=900,
+            resume_after=(datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+            blocked_at=datetime.now(timezone.utc).isoformat(),
+            total_videos=5,
+            completed_videos=1,
+            remaining_videos=[
+                {
+                    "id": "video-2",
+                    "title": "Video 2",
+                    "url": "https://www.youtube.com/watch?v=video-2",
+                }
+            ],
+        )
+        session.mark_done(output_dir=os.path.join("transcriptions", "@cspenn_transcriptions_txt"), message="Blocked")
+
+        with app_module.app.test_request_context(f"/api/resume/{session.session_id}", method="POST"):
+            response, status_code = app_module.resume_session(session.session_id)
+
+        self.assertEqual(status_code, 409)
+        payload = response.get_json()
+        self.assertEqual(payload["code"], "COOLDOWN_ACTIVE")
+
     def test_api_status_returns_404_for_unknown_session(self):
         with app_module.app.test_request_context("/api/status/missing-session", method="GET"):
             response, status_code = app_module.get_status("missing-session")
@@ -483,6 +607,42 @@ class AppTests(unittest.TestCase):
         self.assertIn("event: processing", combined)
         self.assertIn("event: done", combined)
         self.assertIn(session.session_id, combined)
+
+    def test_api_progress_stream_includes_resume_payload(self):
+        session = session_store.create(
+            channel_url="https://www.youtube.com/@cspenn",
+            option="videos",
+            value=3,
+        )
+        session.set_resume_checkpoint(
+            reason_code="REQUEST_BLOCKED",
+            message="Resume from Video 2.",
+            cooldown_seconds=1800,
+            resume_after="2026-04-19T10:30:00+00:00",
+            blocked_at="2026-04-19T10:00:00+00:00",
+            total_videos=3,
+            completed_videos=1,
+            remaining_videos=[
+                {
+                    "id": "video-2",
+                    "title": "Video 2",
+                    "url": "https://www.youtube.com/watch?v=video-2",
+                }
+            ],
+        )
+        session.mark_done(
+            output_dir=os.path.join("transcriptions", "@cspenn_transcriptions_txt"),
+            message="Blocked",
+        )
+
+        with app_module.app.test_request_context(f"/api/progress/{session.session_id}", method="GET"):
+            response = app_module.get_progress(session.session_id)
+            chunks = [chunk.decode("utf-8") if isinstance(chunk, bytes) else chunk for chunk in response.response]
+
+        combined = "".join(chunks)
+        self.assertIn('"resume":', combined)
+        self.assertIn('"can_resume": true', combined)
+        self.assertIn('"remaining_videos"', combined)
 
     def test_results_endpoint_returns_manifest_with_errors(self):
         session = session_store.create(
@@ -549,6 +709,39 @@ class AppTests(unittest.TestCase):
         self.assertEqual(payload["summary"]["summaryCount"], 1)
         self.assertEqual(payload["summarization"]["status"], "done")
         self.assertEqual(payload["summarization"]["completed_outputs"], 1)
+
+    def test_results_endpoint_includes_resume_metadata(self):
+        session = session_store.create(
+            channel_url="https://www.youtube.com/@cspenn",
+            option="videos",
+            value=5,
+        )
+        session.set_resume_checkpoint(
+            reason_code="REQUEST_BLOCKED",
+            message="Resume from Video 2.",
+            cooldown_seconds=900,
+            resume_after="2026-04-14T18:15:00+00:00",
+            blocked_at="2026-04-14T18:00:00+00:00",
+            total_videos=5,
+            completed_videos=1,
+            remaining_videos=[
+                {
+                    "id": "video-2",
+                    "title": "Video 2",
+                    "url": "https://www.youtube.com/watch?v=video-2",
+                }
+            ],
+        )
+        session.mark_done(output_dir=os.path.join("transcriptions", "@cspenn_transcriptions_txt"), message="Blocked")
+
+        with app_module.app.test_request_context(f"/api/results/{session.session_id}", method="GET"):
+            response = app_module.get_results(session.session_id)
+
+        payload = response.get_json()
+        self.assertTrue(payload["resume"]["can_resume"])
+        self.assertEqual(payload["resume"]["reason_code"], "REQUEST_BLOCKED")
+        self.assertEqual(payload["resume"]["next_video_title"], "Video 2")
+        self.assertEqual(payload["resume"]["remaining_videos"], 1)
 
     def test_preview_and_download_endpoints_use_session_outputs(self):
         with tempfile.TemporaryDirectory() as tmpdir:

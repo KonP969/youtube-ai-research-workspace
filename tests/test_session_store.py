@@ -1,4 +1,5 @@
 import os
+import tempfile
 import unittest
 
 from backend.state.session_store import SessionStatus, SessionStore
@@ -152,6 +153,119 @@ class SessionStoreTests(unittest.TestCase):
         self.assertEqual(snapshot["summarization"]["events"][0]["event"], "summarization_started")
         self.assertEqual(snapshot["summarization"]["events"][-1]["event"], "summarization_done")
         self.assertEqual(snapshot["outputs"][-1]["kind"], "summary_md")
+
+    def test_session_can_store_resume_checkpoint_and_expose_it_in_snapshot(self):
+        session = self.store.create(
+            channel_url="https://www.youtube.com/@cspenn",
+            option="videos",
+            value=5,
+        )
+        session.add_output(
+            filename="video-1.en.txt",
+            path=os.path.join("transcriptions", "@cspenn_transcriptions_txt", "video-1.en.txt"),
+            title="Video 1",
+            source_id="video-1",
+        )
+        session.set_resume_checkpoint(
+            reason_code="REQUEST_BLOCKED",
+            message="Wait 15 minutes and resume.",
+            cooldown_seconds=900,
+            resume_after="2026-04-14T18:15:00+00:00",
+            blocked_at="2026-04-14T18:00:00+00:00",
+            total_videos=5,
+            completed_videos=1,
+            remaining_videos=[
+                {
+                    "id": "video-2",
+                    "title": "Video 2",
+                    "url": "https://www.youtube.com/watch?v=video-2",
+                }
+            ],
+            block_count=1,
+            risk_level="medium",
+            suggested_max_videos=6,
+            warning_message="Cooldown is estimated.",
+            resume_strategy="probe_then_continue",
+            original_error_message="YouTube is blocking requests from your IP",
+        )
+        session.mark_done(
+            output_dir=os.path.join("transcriptions", "@cspenn_transcriptions_txt"),
+            message="Blocked by YouTube. Resume later.",
+        )
+
+        snapshot = self.store.get_snapshot(session.session_id)
+
+        self.assertEqual(snapshot["status"], SessionStatus.PARTIAL_FAILURE.value)
+        self.assertTrue(snapshot["resume"]["can_resume"])
+        self.assertEqual(snapshot["resume"]["reason_code"], "REQUEST_BLOCKED")
+        self.assertEqual(snapshot["resume"]["completed_videos"], 1)
+        self.assertEqual(snapshot["resume"]["remaining_videos"][0]["title"], "Video 2")
+        self.assertEqual(snapshot["resume"]["block_count"], 1)
+        self.assertEqual(snapshot["resume"]["risk_level"], "medium")
+        self.assertEqual(snapshot["outputs"][0]["source_id"], "video-1")
+
+    def test_resume_checkpoint_is_restored_after_store_restart(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store_path = os.path.join(tmpdir, "session-store.json")
+            first_store = SessionStore(storage_path=store_path)
+            session = first_store.create(
+                channel_url="https://www.youtube.com/@aiadvantage",
+                option="videos",
+                value=25,
+                consolidate=True,
+            )
+
+            first_store.add_output(
+                session.session_id,
+                filename="video-1.en.txt",
+                path=os.path.join("transcriptions", "@aiadvantage_transcriptions_txt", "video-1.en.txt"),
+                title="Video 1",
+                source_id="video-1",
+            )
+            first_store.set_resume_checkpoint(
+                session.session_id,
+                reason_code="REQUEST_BLOCKED",
+                message="Wait 2 hours and resume from Video 23.",
+                cooldown_seconds=7200,
+                resume_after="2026-04-21T20:53:56.286394+00:00",
+                blocked_at="2026-04-21T18:53:56.286394+00:00",
+                total_videos=25,
+                completed_videos=22,
+                remaining_videos=[
+                    {
+                        "id": "NxuPRvgP6Q8",
+                        "title": "I Paid $1000 to Test Clawdbot (So You Don't Have To)",
+                        "url": "https://www.youtube.com/watch?v=NxuPRvgP6Q8",
+                    },
+                    {
+                        "id": "rYLWrh6vSMs",
+                        "title": "Claude is Officially Better Than ChatGPT & More AI News You Can Use",
+                        "url": "https://www.youtube.com/watch?v=rYLWrh6vSMs",
+                    },
+                ],
+                block_count=1,
+                risk_level="high",
+                suggested_max_videos=8,
+                warning_message="Cooldown is estimated.",
+                resume_strategy="probe_then_continue",
+                original_error_message="YouTube is blocking requests from your IP",
+            )
+            first_store.mark_done(
+                session.session_id,
+                output_dir=os.path.join("transcriptions", "@aiadvantage_transcriptions_txt"),
+                message="Blocked by YouTube. Resume later.",
+            )
+
+            second_store = SessionStore(storage_path=store_path)
+            snapshot = second_store.get_snapshot(session.session_id)
+
+        self.assertIsNotNone(snapshot)
+        self.assertEqual(snapshot["status"], SessionStatus.PARTIAL_FAILURE.value)
+        self.assertTrue(snapshot["resume"]["can_resume"])
+        self.assertEqual(snapshot["resume"]["completed_videos"], 22)
+        self.assertEqual(snapshot["resume"]["remaining_videos"][0]["id"], "NxuPRvgP6Q8")
+        self.assertEqual(snapshot["resume"]["suggested_max_videos"], 8)
+        self.assertTrue(snapshot["consolidate"])
 
 
 if __name__ == "__main__":

@@ -56,7 +56,11 @@ class ReportBuilderTests(unittest.TestCase):
         )
 
         self.assertIn("# Channel Summary", markdown)
-        self.assertIn("## Executive Summary", markdown)
+        self.assertIn("## Summary", markdown)
+        self.assertIn("## Key Insights", markdown)
+        self.assertIn("## One Thing to Remember", markdown)
+        self.assertNotIn("## Themes to Watch", markdown)
+        self.assertNotIn("## How the Ideas Connect", markdown)
         self.assertIn("- Video A (2026-04-01): A summary", markdown)
 
     def test_markdown_to_plain_text_strips_basic_markdown(self):

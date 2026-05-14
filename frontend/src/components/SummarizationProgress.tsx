@@ -82,7 +82,10 @@ function getProgressPercent(
 
   const completedBeforeCurrent = Math.max(0, currentVideo - 1)
   const chunkProgress = totalChunks > 0 ? currentChunk / totalChunks : currentVideo > 0 ? 1 : 0
-  return Math.min(99, Math.max(0, Math.round(((completedBeforeCurrent + chunkProgress) / totalVideos) * 100)))
+  return Math.min(
+    99,
+    Math.max(0, Math.round(((completedBeforeCurrent + chunkProgress) / totalVideos) * 100)),
+  )
 }
 
 function getHeadline(status: SummarizationStatus) {
@@ -127,13 +130,11 @@ export default function SummarizationProgress({
   )
 
   return (
-    <section className="rounded-[1.75rem] border border-slate-200 bg-white p-5">
+    <section className="paper-panel paper-panel--strong p-4">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
-          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
-            Progress
-          </p>
-          <h3 className="mt-2 text-lg font-semibold text-slate-950">{getHeadline(status)}</h3>
+          <p className="editorial-label">Progress</p>
+          <h3 className="mt-2 text-[15px] font-semibold text-slate-950">{getHeadline(status)}</h3>
           <p className="mt-3 text-sm leading-6 text-slate-600">
             {error?.message ??
               message ??
@@ -141,12 +142,14 @@ export default function SummarizationProgress({
           </p>
         </div>
 
-        <div className={`rounded-full border px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.2em] ${getStatusTone(status)}`}>
+        <div
+          className={`rounded-full border px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.2em] ${getStatusTone(status)}`}
+        >
           {formatLabel(status)}
         </div>
       </div>
 
-      <div className="mt-5 rounded-[1.5rem] border border-slate-900 bg-slate-950 p-5 text-white">
+      <div className="terminal-panel mt-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap gap-2">
             {mode ? (
@@ -171,7 +174,9 @@ export default function SummarizationProgress({
         <div className="mt-5">
           <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-slate-300">
             <span>
-              {totalVideos > 0 ? `${Math.min(currentVideo, totalVideos)} of ${totalVideos} transcript(s)` : 'Waiting for the first summary update'}
+              {totalVideos > 0
+                ? `${Math.min(currentVideo, totalVideos)} of ${totalVideos} transcript(s)`
+                : 'Waiting for the first summary update'}
             </span>
             <span>{formatLabel(stage)}</span>
           </div>
@@ -184,27 +189,21 @@ export default function SummarizationProgress({
         </div>
       </div>
 
-      <div className="mt-5 grid gap-4 sm:grid-cols-3">
-        <article className="rounded-[1.35rem] border border-slate-200 bg-slate-50/80 p-4">
-          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
-            Video progress
-          </p>
+      <div className="mt-4 grid gap-1 sm:grid-cols-3">
+        <article className="rounded-[8px] border border-[color:var(--border)] bg-slate-50/80 p-4">
+          <p className="editorial-label">Video progress</p>
           <p className="mt-3 text-2xl font-semibold tracking-[-0.04em] text-slate-950">
             {totalVideos ? `${Math.min(currentVideo, totalVideos)} / ${totalVideos}` : '0 / 0'}
           </p>
         </article>
-        <article className="rounded-[1.35rem] border border-slate-200 bg-slate-50/80 p-4">
-          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
-            Chunk progress
-          </p>
+        <article className="rounded-[8px] border border-[color:var(--border)] bg-slate-50/80 p-4">
+          <p className="editorial-label">Chunk progress</p>
           <p className="mt-3 text-2xl font-semibold tracking-[-0.04em] text-slate-950">
             {totalChunks ? `${Math.min(currentChunk, totalChunks)} / ${totalChunks}` : 'Waiting'}
           </p>
         </article>
-        <article className="rounded-[1.35rem] border border-slate-200 bg-slate-50/80 p-4">
-          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-500">
-            Summary files
-          </p>
+        <article className="rounded-[8px] border border-[color:var(--border)] bg-slate-50/80 p-4">
+          <p className="editorial-label">Summary files</p>
           <p className="mt-3 text-2xl font-semibold tracking-[-0.04em] text-slate-950">
             {completedOutputs}
           </p>

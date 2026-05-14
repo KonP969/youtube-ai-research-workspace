@@ -4,7 +4,7 @@ import subprocess
 import sys
 import json
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from uuid import uuid4
 
 from flask import Flask, Response, jsonify, request, send_file, stream_with_context
@@ -18,6 +18,7 @@ from backend.services.ai_provider import (
 )
 from backend.services.background_jobs import start_session_processing, start_session_summarization
 from backend.services.consolidator import consolidate_txt_files as service_consolidate_txt_files
+from backend.services.incident_log import append_incident, build_block_id, seconds_between
 from backend.services.processor import clean_vtt_file, process_vtt_to_txt
 from backend.services.results import (
     build_results_manifest,
@@ -51,6 +52,7 @@ app = Flask(__name__)
 CORS(app)
 TERMINAL_SESSION_STATUSES = {"done", "partial_failure", "failed", "cancelled"}
 TERMINAL_SUMMARIZATION_STATUSES = {"done", "partial_failure", "failed", "cancelled"}
+MAX_RECOMMENDED_VIDEOS_PER_RUN = 20
 
 
 def yt_dlp_command(*args):
@@ -128,6 +130,42 @@ def json_error_response(code, message, status_code, *, retriable=False, details=
     return jsonify(error_payload(code, message, retriable=retriable, details=details)), status_code
 
 
+def validate_month_scope(channel_url, months):
+    videos = get_channel_videos(channel_url, months=months)
+    detected_videos = len(videos)
+    suggested_months = max(1, min(months - 1, int((months * MAX_RECOMMENDED_VIDEOS_PER_RUN) / detected_videos)))
+
+    if detected_videos <= MAX_RECOMMENDED_VIDEOS_PER_RUN:
+        return None
+
+    return json_error_response(
+        "MONTH_SCOPE_EXCEEDS_SAFE_LIMIT",
+        (
+            f"The last {months} month(s) contain {detected_videos} videos for this channel. "
+            f"Keep a single scrape at {MAX_RECOMMENDED_VIDEOS_PER_RUN} videos max. "
+            "Reduce the month range or switch to the recent videos option."
+        ),
+        409,
+        retriable=True,
+        details={
+            "requestedMonths": months,
+            "detectedVideos": detected_videos,
+            "recommendedMaxVideos": MAX_RECOMMENDED_VIDEOS_PER_RUN,
+            "suggestedMonths": suggested_months if months > 1 else None,
+        },
+    )
+
+
+def parse_iso_datetime(value):
+    if not value:
+        return None
+
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
 def stream_session_events(session_id, poll_interval=0.2):
     last_event_index = 0
 
@@ -142,6 +180,12 @@ def stream_session_events(session_id, poll_interval=0.2):
             event_payload = {
                 "sessionId": session_id,
                 "status": snapshot["status"],
+                "cancel_requested": snapshot.get("cancel_requested", False),
+                "error_info": snapshot.get("error_info"),
+                "outputs": snapshot.get("outputs", []),
+                "video_errors": snapshot.get("video_errors", []),
+                "resume": snapshot.get("resume"),
+                "run_context": snapshot.get("run_context"),
                 **events[last_event_index],
             }
             yield format_sse_event(event_payload, event=events[last_event_index]["status"])
@@ -244,6 +288,11 @@ def process_channel():
         value = int(data.get("value", 5))
         language = data.get("language", "en")
         consolidate = data.get("consolidate", False)
+
+        if option == "months":
+            validation_error = validate_month_scope(channel_url, value)
+            if validation_error is not None:
+                return validation_error
 
         session = session_store.create(
             channel_url=channel_url,
@@ -374,6 +423,94 @@ def cancel_session(session_id):
         {
             "status": "accepted",
             "message": "Stop requested. The run will stop after the current step.",
+            "sessionId": session_id,
+            "session_id": session_id,
+        }
+    ), 202
+
+
+@app.route("/api/resume/<session_id>", methods=["POST"])
+def resume_session(session_id):
+    snapshot = session_store.get_snapshot(session_id)
+    if snapshot is None:
+        return json_error_response("SESSION_NOT_FOUND", "Session not found.", 404)
+
+    if snapshot["status"] not in TERMINAL_SESSION_STATUSES:
+        return json_error_response("SESSION_NOT_READY", "This session is still active.", 409)
+
+    resume_state = snapshot.get("resume") or {}
+    remaining_videos = resume_state.get("remaining_videos") or []
+    if not resume_state.get("can_resume") or not remaining_videos:
+        return json_error_response("SESSION_NOT_RESUMABLE", "This session does not have a resumable checkpoint.", 409)
+
+    resume_after = parse_iso_datetime(resume_state.get("resume_after"))
+    now = datetime.now(timezone.utc)
+    block_id = build_block_id(session_id, resume_state.get("blocked_at"))
+    base_incident_payload = {
+        "session_id": session_id,
+        "channel_url": snapshot.get("channel_url"),
+        "option": snapshot.get("option"),
+        "value": snapshot.get("value"),
+        "language": snapshot.get("language"),
+        "block_id": block_id,
+        "blocked_at": resume_state.get("blocked_at"),
+        "resume_after": resume_state.get("resume_after"),
+        "cooldown_seconds": resume_state.get("cooldown_seconds"),
+        "completed_videos": resume_state.get("completed_videos"),
+        "total_videos": resume_state.get("total_videos"),
+        "remaining_videos": len(remaining_videos),
+        "block_count": resume_state.get("block_count"),
+        "risk_level": resume_state.get("risk_level"),
+        "suggested_max_videos": resume_state.get("suggested_max_videos"),
+        "seconds_since_block": seconds_between(now, resume_state.get("blocked_at")),
+    }
+    append_incident(
+        "resume_requested",
+        {
+            **base_incident_payload,
+            "resume_request_at": now.isoformat(),
+        },
+    )
+    if resume_after is not None:
+        if resume_after.tzinfo is None:
+            resume_after = resume_after.replace(tzinfo=timezone.utc)
+
+        if resume_after > now:
+            append_incident(
+                "resume_rejected_cooldown",
+                {
+                    **base_incident_payload,
+                    "resume_request_at": now.isoformat(),
+                    "remaining_cooldown_seconds": int((resume_after - now).total_seconds()),
+                },
+            )
+            return json_error_response(
+                "COOLDOWN_ACTIVE",
+                "Recommended cooldown is still active for this session.",
+                409,
+                retriable=True,
+                details={
+                    "resumeAfter": resume_after.isoformat(),
+                    "cooldownSeconds": resume_state.get("cooldown_seconds"),
+                    "remainingVideos": len(remaining_videos),
+                    "blockCount": resume_state.get("block_count"),
+                    "riskLevel": resume_state.get("risk_level"),
+                    "suggestedMaxVideos": resume_state.get("suggested_max_videos"),
+                },
+            )
+
+    append_incident(
+        "resume_started",
+        {
+            **base_incident_payload,
+            "resume_started_at": now.isoformat(),
+        },
+    )
+    start_session_processing(session_id)
+    return jsonify(
+        {
+            "status": "accepted",
+            "message": "Resume started.",
             "sessionId": session_id,
             "session_id": session_id,
         }

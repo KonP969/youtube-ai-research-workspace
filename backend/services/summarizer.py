@@ -16,6 +16,39 @@ MODEL_CALL_STAGE_CHUNK = "chunk_summary"
 MODEL_CALL_STAGE_VIDEO_MERGE = "video_merge"
 MODEL_CALL_STAGE_SELECTION_AGGREGATE = "selection_aggregate"
 MODEL_CALL_STAGE_CHANNEL_AGGREGATE = "channel_aggregate"
+MODEL_CALL_MAX_TOKENS = {
+    MODEL_CALL_STAGE_CHUNK: 900,
+    MODEL_CALL_STAGE_VIDEO_MERGE: 1400,
+    MODEL_CALL_STAGE_SELECTION_AGGREGATE: 2200,
+    MODEL_CALL_STAGE_CHANNEL_AGGREGATE: 2200,
+}
+AGGREGATE_PAYLOAD_KEYS = (
+    "executive_summary",
+    "executiveSummary",
+    "summary",
+    "overview",
+    "report_summary",
+    "key_findings",
+    "main_insights",
+    "insights",
+    "recommendations",
+    "topic_frequency",
+    "topicFrequency",
+    "topics",
+    "key_topics",
+    "content_evolution",
+    "contentEvolution",
+    "evolution",
+    "timeline",
+    "key_recurring_insights",
+    "keyRecurringInsights",
+    "recurring_insights",
+    "video_index",
+    "videoIndex",
+    "videos",
+    "video_summaries",
+    "sources",
+)
 
 
 class SummarizationError(RuntimeError):
@@ -124,9 +157,28 @@ def _ensure_list(value: Any) -> list[str]:
         for item in value:
             if item is None:
                 continue
+            if isinstance(item, dict):
+                title = str(item.get("title") or item.get("topic") or item.get("name") or "").strip()
+                summary = str(
+                    item.get("summary") or item.get("one_liner") or item.get("description") or item.get("value") or ""
+                ).strip()
+                cleaned = " - ".join(part for part in (title, summary) if part)
+                if cleaned:
+                    result.append(cleaned)
+                continue
             cleaned = item.strip() if isinstance(item, str) else str(item).strip()
             if cleaned:
                 result.append(cleaned)
+        return result
+    if isinstance(value, dict):
+        result = []
+        for key, item in value.items():
+            cleaned_key = str(key).strip()
+            cleaned_value = item.strip() if isinstance(item, str) else str(item).strip()
+            if cleaned_key and cleaned_value:
+                result.append(f"{cleaned_key} - {cleaned_value}")
+            elif cleaned_key:
+                result.append(cleaned_key)
         return result
     cleaned = str(value).strip()
     return [cleaned] if cleaned else []
@@ -189,19 +241,65 @@ def _normalize_video_index(value: Any) -> list[VideoIndexEntry]:
         if not isinstance(item, dict):
             continue
         title = str(item.get("title") or "").strip()
-        one_liner = str(item.get("one_liner") or item.get("summary") or "").strip()
+        one_liner = str(
+            item.get("one_liner") or item.get("summary") or item.get("overview") or item.get("description") or ""
+        ).strip()
         date = str(item.get("date")).strip() if item.get("date") is not None else None
+        if title and not one_liner:
+            one_liner = "Included in the source set."
         if title and one_liner:
             result.append(VideoIndexEntry(title=title, date=date or None, one_liner=one_liner))
     return result
 
 
+def _first_present(payload: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    for key in keys:
+        if key in payload and payload[key] not in (None, "", []):
+            return payload[key]
+    return None
+
+
+def _unwrap_aggregate_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    if any(key in payload for key in AGGREGATE_PAYLOAD_KEYS):
+        return payload
+
+    for value in payload.values():
+        if isinstance(value, dict) and any(key in value for key in AGGREGATE_PAYLOAD_KEYS):
+            return value
+
+    return payload
+
+
 def _normalize_aggregate_payload(payload: dict[str, Any], *, mode: str, title: str, source_titles: list[str]) -> AggregateSummary:
-    executive_summary = _ensure_list(payload.get("executive_summary"))
+    payload = _unwrap_aggregate_payload(payload)
+    executive_summary = _ensure_list(
+        _first_present(
+            payload,
+            (
+                "executive_summary",
+                "executiveSummary",
+                "summary",
+                "overview",
+                "report_summary",
+                "key_findings",
+                "main_insights",
+                "insights",
+                "recommendations",
+            ),
+        )
+    )
     if not executive_summary:
-        overview = str(payload.get("overview") or payload.get("summary") or "").strip()
-        if overview:
-            executive_summary = [overview]
+        fallback_parts = (
+            _ensure_list(payload.get("key_recurring_insights"))
+            or _ensure_list(payload.get("topic_frequency"))
+            or _ensure_list(payload.get("video_index"))
+        )
+        executive_summary = fallback_parts[:3]
+    if not executive_summary:
+        generic_parts: list[str] = []
+        for value in payload.values():
+            generic_parts.extend(_ensure_list(value))
+        executive_summary = generic_parts[:3]
 
     if not executive_summary:
         raise SummarizationError("Aggregate summary payload is missing `executive_summary`.")
@@ -210,10 +308,18 @@ def _normalize_aggregate_payload(payload: dict[str, Any], *, mode: str, title: s
         mode=mode,
         title=title,
         executive_summary=executive_summary,
-        topic_frequency=_ensure_list(payload.get("topic_frequency")),
-        content_evolution=_ensure_list(payload.get("content_evolution")),
-        key_recurring_insights=_ensure_list(payload.get("key_recurring_insights") or payload.get("insights")),
-        video_index=_normalize_video_index(payload.get("video_index")),
+        topic_frequency=_ensure_list(
+            _first_present(payload, ("topic_frequency", "topicFrequency", "topics", "key_topics"))
+        ),
+        content_evolution=_ensure_list(
+            _first_present(payload, ("content_evolution", "contentEvolution", "evolution", "timeline"))
+        ),
+        key_recurring_insights=_ensure_list(
+            _first_present(payload, ("key_recurring_insights", "keyRecurringInsights", "recurring_insights", "insights"))
+        ),
+        video_index=_normalize_video_index(
+            _first_present(payload, ("video_index", "videoIndex", "videos", "video_summaries", "sources"))
+        ),
         source_titles=source_titles,
     )
 
@@ -268,7 +374,25 @@ def _group_serialized_units(units: list[str], *, max_tokens: int, token_counter)
 
 
 def _default_completion_fn(*, config: AIProviderConfig, messages: list[dict[str, str]], stage: str) -> str:
-    return complete_chat(config=config, messages=messages)
+    return complete_chat(
+        config=config,
+        messages=messages,
+        max_tokens=MODEL_CALL_MAX_TOKENS.get(stage),
+        response_format={"type": "json_object"},
+    )
+
+
+def _prepare_messages_for_model(config: AIProviderConfig, messages: list[dict[str, str]]) -> list[dict[str, str]]:
+    if "qwen3" not in config.model.lower():
+        return messages
+
+    prepared_messages = [dict(message) for message in messages]
+    for message in prepared_messages:
+        if message.get("role") == "system":
+            message["content"] = f"/no_think\n{message.get('content', '')}"
+            break
+
+    return prepared_messages
 
 
 def _call_json_completion(
@@ -279,7 +403,7 @@ def _call_json_completion(
     completion_fn: CompletionFn | None = None,
 ) -> dict[str, Any]:
     completion_fn = completion_fn or _default_completion_fn
-    raw_response = completion_fn(config=config, messages=messages, stage=stage)
+    raw_response = completion_fn(config=config, messages=_prepare_messages_for_model(config, messages), stage=stage)
     return _parse_json_object(raw_response)
 
 
@@ -287,7 +411,7 @@ def _build_chunk_summary_messages(transcript: TranscriptDocument, chunk: TextChu
     return [
         {
             "role": "system",
-            "content": "You summarize transcript chunks. Return valid JSON only with keys: summary, key_topics, insights, quotes, tags.",
+            "content": "You summarize transcript chunks. Return valid compact JSON only with keys: summary, key_topics, insights, quotes, tags. Keep arrays to at most 5 short items. Do not include reasoning, markdown, or text outside the JSON object.",
         },
         {
             "role": "user",
@@ -301,7 +425,7 @@ def _build_video_merge_messages(transcript: TranscriptDocument, serialized_summa
     return [
         {
             "role": "system",
-            "content": "You merge transcript summaries. Return valid JSON only with keys: overview, key_topics, main_insights, notable_quotes, tags.",
+            "content": "You merge transcript summaries. Return valid compact JSON only with keys: overview, key_topics, main_insights, notable_quotes, tags. Keep arrays to at most 7 short items. Do not include reasoning, markdown, or text outside the JSON object.",
         },
         {
             "role": "user",
@@ -315,7 +439,18 @@ def _build_aggregate_messages(summaries_text: str, *, mode: str, title: str, is_
     return [
         {
             "role": "system",
-            "content": "You aggregate multiple video summaries. Return valid JSON only with keys: executive_summary, topic_frequency, content_evolution, key_recurring_insights, video_index.",
+            "content": (
+                "You create a useful end-user report from multiple YouTube video summaries. "
+                "Return valid compact JSON only with keys: executive_summary, topic_frequency, content_evolution, key_recurring_insights, video_index. "
+                "Do not describe the JSON schema and do not use field names as content. "
+                "Write for a business user who wants practical takeaways, not a technical parser. "
+                "executive_summary feeds the report Summary section and must contain 5-7 substantive bullets or short paragraphs with the most useful conclusions. "
+                "key_recurring_insights feeds the Key Insights section and must contain 5-8 actionable observations, implications, or recommended next steps. "
+                "topic_frequency is internal metadata only; keep it concise. "
+                "content_evolution is internal metadata only; omit it unless there is a truly useful relationship across videos. "
+                "video_index feeds One Thing to Remember; include one item per source video with title and one_liner capturing the single most important takeaway from that video. "
+                "Keep arrays concise. Do not include reasoning, markdown, or text outside the JSON object."
+            ),
         },
         {
             "role": "user",

@@ -63,8 +63,8 @@ export function getSelectionLabel(option: ProcessSessionRequest['option']) {
 
 export function getSelectionHint(option: ProcessSessionRequest['option']) {
   return option === 'months'
-    ? 'Fetch channel uploads published in the last N months.'
-    : 'Fetch the latest N channel uploads.'
+    ? 'Fetch channel uploads published in the last N months. The app will estimate the video count first and ask you to narrow the range if it exceeds 20 videos.'
+    : 'Fetch the latest N channel uploads. Recommended scope: max 20 videos per run.'
 }
 
 export function getSelectionSummary(option: ProcessSessionRequest['option'], value: number) {

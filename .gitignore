@@ -11,6 +11,7 @@ venv/
 .taskmaster/
 .cursorindexingignore
 youtube-scraper/
+.runtime/
 
 # Foldery tymczasowe
 transcriptions/

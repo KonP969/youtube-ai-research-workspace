@@ -58,7 +58,7 @@ def build_aggregate_summary_markdown(summary: AggregateSummary) -> str:
     lines = [
         f"# {summary.title}",
         "",
-        "## Executive Summary",
+        "## Summary",
     ]
 
     for paragraph in summary.executive_summary or ["No executive summary generated."]:
@@ -66,18 +66,13 @@ def build_aggregate_summary_markdown(summary: AggregateSummary) -> str:
 
     lines.extend(
         [
-            "## Topic Frequency",
-            *(f"- {item}" for item in (summary.topic_frequency or ["No topic frequency analysis generated."])),
-            "",
-            "## Content Evolution",
-            *(f"- {item}" for item in (summary.content_evolution or ["No content evolution notes generated."])),
-            "",
-            "## Key Recurring Insights",
+            "## Key Insights",
             *(f"- {item}" for item in (summary.key_recurring_insights or ["No recurring insights generated."])),
             "",
-            "## Video Index",
         ]
     )
+
+    lines.append("## One Thing to Remember")
 
     if summary.video_index:
         for entry in summary.video_index:

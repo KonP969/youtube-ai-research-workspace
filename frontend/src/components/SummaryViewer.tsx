@@ -10,7 +10,7 @@ type SummaryViewerProps = {
 
 function renderPlainPreview(preview: PreviewResponse) {
   return (
-    <pre className="max-h-[30rem] overflow-auto rounded-[1.5rem] border border-slate-200 bg-slate-950 p-4 font-mono text-xs leading-6 whitespace-pre-wrap text-slate-200">
+    <pre className="terminal-panel max-h-[30rem] overflow-auto whitespace-pre-wrap text-xs leading-6">
       {preview.content}
     </pre>
   )
@@ -18,7 +18,7 @@ function renderPlainPreview(preview: PreviewResponse) {
 
 function renderMarkdownPreview(preview: PreviewResponse) {
   return (
-    <div className="max-h-[30rem] overflow-auto rounded-[1.5rem] border border-slate-200 bg-slate-50/80 p-5">
+    <div className="max-h-[30rem] overflow-auto rounded-[8px] border border-[color:var(--border)] bg-slate-50/80 p-4">
       <div className="space-y-4 text-sm leading-7 text-slate-800">
         <ReactMarkdown
           components={{
@@ -54,7 +54,7 @@ export default function SummaryViewer({
 }: SummaryViewerProps) {
   if (error) {
     return (
-      <p className="mt-5 rounded-[1.5rem] border border-rose-300 bg-rose-50 px-4 py-4 text-sm text-rose-800">
+      <p className="mt-5 rounded-[10px] border border-rose-300 bg-rose-50 px-4 py-4 text-sm text-rose-800">
         {error}
       </p>
     )
@@ -62,7 +62,7 @@ export default function SummaryViewer({
 
   if (isLoading) {
     return (
-      <p className="mt-5 rounded-[1.5rem] border border-slate-200 bg-slate-50 px-4 py-4 text-sm text-slate-600">
+      <p className="mt-5 rounded-[10px] border border-slate-200 bg-slate-50 px-4 py-4 text-sm text-slate-600">
         Loading preview...
       </p>
     )
@@ -70,7 +70,7 @@ export default function SummaryViewer({
 
   if (!preview) {
     return (
-      <div className="mt-5 rounded-[1.5rem] border border-dashed border-slate-300 bg-slate-50 px-4 py-5 text-sm leading-6 text-slate-600">
+      <div className="mt-5 rounded-[8px] border border-dashed border-slate-300 bg-slate-50 px-4 py-5 text-sm leading-6 text-slate-600">
         {emptyMessage}
       </div>
     )
@@ -78,7 +78,7 @@ export default function SummaryViewer({
 
   return (
     <div className="mt-5 space-y-4">
-      <div className="rounded-[1.5rem] border border-slate-200 bg-slate-50/80 p-4">
+      <div className="rounded-[8px] border border-[color:var(--border)] bg-slate-50/80 p-4">
         <p className="break-words text-sm font-semibold leading-6 text-slate-950">{preview.title}</p>
         <p className="mt-2 break-all font-mono text-xs text-slate-500">{preview.filename}</p>
       </div>

@@ -6,6 +6,10 @@ from typing import Any
 
 
 DEFAULT_PROVIDER = "ollama"
+DEFAULT_CHAT_TIMEOUT_SECONDS = {
+    "ollama": 900.0,
+    "groq": 180.0,
+}
 DEFAULT_PROVIDER_DEFINITIONS = {
     "ollama": {
         "default_model": "qwen2.5:14b",
@@ -133,19 +137,46 @@ def create_openai_client(
     )
 
 
+def resolve_chat_timeout_seconds(config: AIProviderConfig, *, env_getter=os.getenv) -> float:
+    override = _clean_value(env_getter("AI_REQUEST_TIMEOUT_SECONDS"))
+    if override is not None:
+        try:
+            timeout = float(override)
+        except ValueError as error:
+            raise AIProviderConfigurationError("AI_REQUEST_TIMEOUT_SECONDS must be a number.") from error
+        if timeout <= 0:
+            raise AIProviderConfigurationError("AI_REQUEST_TIMEOUT_SECONDS must be greater than zero.")
+        return timeout
+
+    return DEFAULT_CHAT_TIMEOUT_SECONDS.get(config.provider, 180.0)
+
+
 def complete_chat(
     *,
     config: AIProviderConfig,
     messages: list[dict[str, str]],
     temperature: float = 0.2,
+    max_tokens: int | None = None,
+    response_format: dict[str, str] | None = None,
     client_factory=None,
 ) -> str:
-    client = create_openai_client(config, client_factory=client_factory, timeout=180.0)
-    response = client.chat.completions.create(
-        model=config.model,
-        messages=messages,
-        temperature=temperature,
+    client = create_openai_client(
+        config,
+        client_factory=client_factory,
+        timeout=resolve_chat_timeout_seconds(config),
+        max_retries=0,
     )
+    request_options: dict[str, Any] = {
+        "model": config.model,
+        "messages": messages,
+        "temperature": temperature,
+    }
+    if max_tokens is not None:
+        request_options["max_tokens"] = max_tokens
+    if response_format is not None:
+        request_options["response_format"] = response_format
+
+    response = client.chat.completions.create(**request_options)
     return ((response.choices[0].message.content) if response.choices else "") or ""
 
 

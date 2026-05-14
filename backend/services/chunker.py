@@ -46,6 +46,9 @@ def determine_chunk_size_tokens(*, provider: str | None = None, model: str | Non
         return 6000
 
     smaller_model_match = re.search(r"(\d+(?:\.\d+)?)b", normalized_model)
+    if normalized_provider == "ollama" and smaller_model_match is not None and float(smaller_model_match.group(1)) <= 8:
+        return 1000
+
     if smaller_model_match is not None and float(smaller_model_match.group(1)) <= 8:
         return 4000
 
