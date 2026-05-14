@@ -19,8 +19,18 @@ type ProviderSettingsProps = {
 }
 
 const providerLabels: Record<AIProviderName, string> = {
-  ollama: 'Ollama',
-  groq: 'Groq',
+  ollama: 'Ollama (local)',
+  groq: 'Groq (cloud API)',
+}
+
+const providerDescriptions: Record<AIProviderName, string> = {
+  ollama: 'Runs on this computer or another self-hosted OpenAI-compatible endpoint.',
+  groq: 'Hosted Groq API. Sends transcript text to Groq and requires an API key.',
+}
+
+const baseUrlHelp: Record<AIProviderName, string> = {
+  ollama: 'Advanced: leave blank to use local Ollama at http://localhost:11434/v1.',
+  groq: 'Advanced: leave blank to use Groq cloud API.',
 }
 
 function getStatusTone(status: string | null | undefined) {
@@ -107,9 +117,7 @@ export default function ProviderSettings({
             >
               <p className="text-sm font-semibold">{providerLabels[option]}</p>
               <p className={`mt-2 text-xs leading-5 ${isActive ? 'text-slate-300' : 'text-slate-500'}`}>
-                {getProviderEntry(providers, option)?.requiresApiKey
-                  ? 'Requires an API key.'
-                  : 'Local or self-hosted compatible endpoint.'}
+                {providerDescriptions[option]}
               </p>
             </button>
           )
@@ -169,7 +177,7 @@ export default function ProviderSettings({
         </label>
 
         <label className="block lg:col-span-2">
-          <span className="editorial-label">Base URL</span>
+          <span className="editorial-label">Provider base URL</span>
           <input
             value={baseUrl}
             onChange={(event) => onBaseUrlChange(event.target.value)}
@@ -177,6 +185,7 @@ export default function ProviderSettings({
             className="form-input mt-2 disabled:cursor-not-allowed disabled:opacity-60"
             placeholder="Leave blank to use the provider default"
           />
+          <p className="mt-2 text-xs leading-5 text-slate-500">{baseUrlHelp[provider]}</p>
         </label>
 
         {requiresApiKey ? (

@@ -1,76 +1,106 @@
 # YouTube Channel AI Summarizer
 
-Full-stack app for turning a YouTube channel into a transcript and AI summary workspace.
+A full-stack research tool that turns a YouTube channel into a transcript workspace and optional AI-generated summary reports.
 
-The project combines a Flask API with a React + Vite frontend. A user can submit a YouTube channel handle, start transcript processing asynchronously, follow live progress over SSE, preview generated transcript files in the browser, generate AI summaries from saved transcripts, and download one file, selected files, or a ZIP bundle.
+The app is useful when you want to scan a new topic quickly, review how a channel covers a subject over time, or build a local archive of video transcripts for later analysis. It accepts a YouTube channel handle, downloads available transcripts, tracks progress in the browser, previews results, and can summarize one video, a selected group, or the whole collected channel set.
+
+This project was inspired by ideas from Christopher S. Penn's YouTube channel, especially workflows that treat YouTube channels as a fast research database for getting insight into a new topic: https://www.youtube.com/@cspenn
 
 ## What It Does
 
-- Accepts YouTube channel URLs in `https://www.youtube.com/@handle` format
-- Processes either:
-  - the most recent `N` videos
-  - videos published in the last `N` months
-- Starts background processing through `POST /api/process`
-- Streams live session events from `GET /api/progress/<session_id>`
-- Shows session status snapshots from `GET /api/status/<session_id>`
-- Checks AI provider health through `GET /api/ai/status`
-- Starts transcript summarization through `POST /api/summarize/<session_id>`
-- Streams summarization progress from `GET /api/summarize/progress/<session_id>`
-- Exposes a results workspace backed by:
-  - `GET /api/results/<session_id>`
-  - `GET /api/preview/<session_id>/<filename>`
-  - `GET /api/download/<session_id>/<filename>`
-  - `POST /api/download-zip/<session_id>`
-- Supports 3 summary modes:
-  - single transcript
-  - selected transcript group
-  - whole channel transcript set
-- Handles partial failures and all-failed sessions without breaking the whole run
+- Accepts YouTube channel URLs in `https://www.youtube.com/@handle` format.
+- Processes either the most recent `N` videos or videos published in the last `N` months.
+- Downloads available transcripts with `yt-dlp` and `youtube-transcript-api`.
+- Runs processing in the background and streams live progress with Server-Sent Events.
+- Shows partial failures without discarding successful transcript outputs.
+- Lets users preview transcript and summary files in the browser.
+- Downloads one output file, selected files, or a ZIP bundle.
+- Generates AI summaries from saved transcripts with Ollama or Groq.
 
-## Stack
+## When To Use It
 
-- Backend: Python 3.9, Flask, Flask-Cors
+Use this repo for content research, market research, topic discovery, competitive monitoring, and building a transcript corpus from public YouTube channels.
+
+It is not a general-purpose YouTube downloader, a production SaaS backend, or a way to bypass YouTube limits. YouTube may rate-limit or block transcript requests. Keep runs small, respect the platform, and treat scraping results as best-effort.
+
+## Tech Stack
+
+- Backend: Python, Flask, Flask-Cors
 - Transcript tooling: `yt-dlp`, `youtube-transcript-api`
-- Frontend: React 19, Vite 6, Tailwind CSS 3, TypeScript
-- State model: in-memory session store with queued, running, done, partial-failure, failed, and cancelled states
+- AI client: OpenAI Python SDK used against OpenAI-compatible chat completion APIs
+- AI providers: Ollama local/self-hosted endpoint and Groq cloud API
+- Frontend: React, Vite, TypeScript, Tailwind CSS
+- Frontend tests: Vitest, Testing Library, jsdom
+- Backend tests: Python `unittest`
 - Realtime updates: Server-Sent Events
-- AI providers: Ollama and Groq through an OpenAI-compatible client
+- Runtime state: local in-memory session store with optional local runtime persistence
 
-## Current Product Flow
+This project does not use the OpenAI Agents SDK. The OpenAI SDK is used as a standard OpenAI-compatible HTTP client for chat completions.
 
-1. Start the Flask backend
-2. Start the React frontend
-3. Submit a channel URL, range mode, and value
-4. Receive a `sessionId` immediately
-5. Watch live progress over SSE
-6. Inspect outputs and any per-video errors
-7. Preview transcript content inline
-8. Configure the AI provider and choose a summary mode
-9. Watch independent summarization progress
-10. Preview transcript and summary outputs inline
-11. Download a single file, selected files, or all outputs as ZIP
+## Architecture
 
-## Local Setup
+```text
+Browser UI
+  |
+  | React + Vite frontend
+  v
+Flask API
+  |
+  | background session runner
+  v
+Transcript services
+  |
+  | yt-dlp / youtube-transcript-api
+  v
+Local output directory
+  |
+  | optional summarization
+  v
+Ollama or Groq through OpenAI-compatible chat completions
+```
 
-### Prerequisites
+Core backend modules:
 
-- Python `3.9+`
-- Node.js and npm
-- `yt-dlp` is installed with backend dependencies from `requirements.txt`
+- `app.py`: Flask routes and API wiring
+- `backend/services/scraper.py`: channel video lookup and transcript retrieval
+- `backend/services/background_jobs.py`: async processing and summarization runners
+- `backend/services/summarizer.py`: chunking, map-reduce summarization, report building
+- `backend/services/ai_provider.py`: provider resolution and OpenAI-compatible client setup
+- `backend/state/session_store.py`: session lifecycle and progress state
+- `backend/services/results.py`: manifest, preview, and ZIP helpers
 
-### Backend
+Core frontend modules:
 
-Create the repo virtual environment and install backend dependencies:
+- `frontend/src/App.tsx`: app shell and session state
+- `frontend/src/components/ChannelForm.tsx`: channel submission workflow
+- `frontend/src/components/SessionProbe.tsx`: session status and SSE progress
+- `frontend/src/components/ResultsPanel.tsx`: transcript and summary workspace
+- `frontend/src/components/ProviderSettings.tsx`: Ollama/Groq settings
+- `frontend/src/components/SummarizeControls.tsx`: summary mode controls
+- `frontend/src/components/SummaryViewer.tsx`: rendered summary preview
+
+## Requirements
+
+- Python 3.9+
+- Node.js 20+ and npm
+- An internet connection for YouTube transcript lookup
+- Optional: Ollama or a Groq API key for AI summaries
+
+## Install And Run
+
+Clone the repository:
+
+```powershell
+git clone https://github.com/KonP969/YT_scrapper.git
+cd YT_scrapper
+```
+
+Create a Python virtual environment and install backend dependencies:
 
 ```powershell
 python -m venv venv
+venv\Scripts\python.exe -m pip install --upgrade pip
 venv\Scripts\python.exe -m pip install -r requirements.txt
-```
-
-Optional PowerShell activation for the current shell:
-
-```powershell
-.\venv\Scripts\Activate.ps1
 ```
 
 Start the Flask API:
@@ -79,65 +109,110 @@ Start the Flask API:
 venv\Scripts\python.exe app.py
 ```
 
-The backend runs on:
+The backend runs at:
 
 ```text
 http://127.0.0.1:5000
 ```
 
-### Frontend
-
-Install frontend dependencies:
+In a second terminal, install and run the frontend:
 
 ```powershell
 cd frontend
 npm install
-```
-
-Start the Vite dev server:
-
-```powershell
 npm run dev
 ```
 
-The frontend runs on:
+The frontend runs at:
 
 ```text
-http://127.0.0.1:5173
+http://127.0.0.1:5181
 ```
 
-By default, Vite proxies `/api/*` to `http://127.0.0.1:5000`.
+Open the frontend URL in your browser. Vite proxies `/api/*` requests to `http://127.0.0.1:5000` by default.
 
-## AI Provider Setup
-
-You can use either provider below:
-
-- `Ollama`
-  - default base URL: `http://localhost:11434/v1`
-  - default model: `qwen2.5:14b`
-  - no API key required
-- `Groq`
-  - default base URL: `https://api.groq.com/openai/v1`
-  - default model: `llama-3.3-70b-versatile`
-  - requires `GROQ_API_KEY` or the frontend session key field
-
-Optional environment variables:
-
-```powershell
-$env:AI_PROVIDER='ollama'
-$env:AI_MODEL='qwen2.5:14b'
-$env:AI_BASE_URL='http://localhost:11434/v1'
-$env:GROQ_API_KEY='your-key'
-```
-
-If you need a different backend target in development:
+To use another backend port:
 
 ```powershell
 $env:VITE_BACKEND_PROXY_TARGET='http://127.0.0.1:5001'
 npm run dev
 ```
 
-## Verification
+## AI Summary Setup
+
+Summaries are optional. Transcript downloading and previewing work without an AI provider.
+
+### Ollama
+
+Ollama is the default provider. The app expects an OpenAI-compatible endpoint:
+
+```text
+http://localhost:11434/v1
+```
+
+Typical local setup:
+
+```powershell
+ollama pull qwen2.5:14b
+ollama serve
+```
+
+Then use the default settings in the UI or set:
+
+```powershell
+$env:AI_PROVIDER='ollama'
+$env:AI_MODEL='qwen2.5:14b'
+$env:AI_BASE_URL='http://localhost:11434/v1'
+```
+
+Docker is optional. If your Ollama instance runs in Docker or on another host, expose the OpenAI-compatible endpoint and put that URL in `AI_BASE_URL` or in the frontend provider settings.
+
+### Groq
+
+Groq is a cloud provider and requires an API key. Transcript text sent for summarization is sent to Groq, so use it only for content you are comfortable processing through a cloud API.
+
+```powershell
+$env:AI_PROVIDER='groq'
+$env:AI_MODEL='llama-3.3-70b-versatile'
+$env:GROQ_API_KEY='your-groq-api-key'
+```
+
+You can also paste the Groq API key into the frontend provider settings. The frontend keeps the key in browser memory for the current session and sends it to the backend per request in the `X-AI-API-Key` header.
+
+## Generating Summaries
+
+1. Start the backend and frontend.
+2. Submit a channel URL and wait for transcript processing to finish.
+3. Open the results workspace.
+4. Choose an AI provider in the provider settings.
+5. Choose one summary mode:
+   - Single transcript: summarize one output file.
+   - Selected transcripts: summarize only checked files.
+   - Full channel set: summarize all transcript outputs from the session.
+6. Start summarization and watch progress in the UI.
+7. Preview or download the generated Markdown and text reports.
+
+Large channels can exceed a model's practical context window. The backend uses token-aware chunking and a map-reduce style summarization flow: summarize chunks, merge video summaries, then aggregate selected videos or full channel outputs.
+
+## API Summary
+
+| Method | Route | Purpose |
+|---|---|---|
+| `GET` | `/` | API status payload |
+| `POST` | `/api/process` | Start async channel processing |
+| `POST` | `/api/cancel/<session_id>` | Request cancellation |
+| `POST` | `/api/resume/<session_id>` | Resume a blocked or interrupted run when allowed |
+| `GET` | `/api/status/<session_id>` | Return the current session snapshot |
+| `GET` | `/api/progress/<session_id>` | Stream processing progress events |
+| `GET` | `/api/ai/status` | Check AI provider health |
+| `POST` | `/api/summarize/<session_id>` | Start AI summarization |
+| `GET` | `/api/summarize/progress/<session_id>` | Stream summarization progress events |
+| `GET` | `/api/results/<session_id>` | Return outputs, summaries, and errors |
+| `GET` | `/api/preview/<session_id>/<filename>` | Preview transcript or summary content |
+| `GET` | `/api/download/<session_id>/<filename>` | Download one output file |
+| `POST` | `/api/download-zip/<session_id>` | Download selected or all outputs as ZIP |
+
+## Test
 
 Run backend tests:
 
@@ -145,29 +220,15 @@ Run backend tests:
 venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Latest verified result:
-
-```text
-54 tests, OK
-```
-
-Build the frontend:
+Run frontend tests and build:
 
 ```powershell
 cd frontend
+npm test
 npm run build
 ```
 
-Latest verified result:
-
-```text
-Production build passes
-```
-
-To verify summarization end-to-end, make sure one provider is available:
-
-- run `Ollama` locally on `http://localhost:11434`
-- or provide `GROQ_API_KEY`
+For a clean install verification from a fresh clone, see [docs/public-release-test-plan.md](docs/public-release-test-plan.md).
 
 ## Project Structure
 
@@ -186,49 +247,44 @@ YT_scrapping/
 |-- docs/
 |-- tests/
 |-- tools/
+|-- requirements.txt
 `-- README.md
 ```
 
-## Key Files
+## Privacy And Local Files
 
-- `app.py`: Flask routes and API wiring
-- `backend/services/background_jobs.py`: async session runner
-- `backend/services/results.py`: manifest, preview, and ZIP helpers
-- `backend/state/session_store.py`: in-memory session lifecycle model
-- `frontend/src/App.tsx`: SPA shell and cross-component session state
-- `frontend/src/components/ChannelForm.tsx`: submit flow and inline validation
-- `frontend/src/components/SessionProbe.tsx`: snapshot + SSE live tracker
-- `frontend/src/components/ResultsPanel.tsx`: transcript + summary workspace
-- `frontend/src/components/ProviderSettings.tsx`: provider health and model settings
-- `frontend/src/components/SummarizationProgress.tsx`: summary progress UI
-- `frontend/src/components/SummaryViewer.tsx`: markdown summary previews
-- `frontend/src/lib/api.ts`: shared frontend API client
+Generated transcripts, summaries, runtime session state, local logs, virtual environments, editor metadata, and private planning notes are intentionally ignored by Git. Do not commit:
 
-## API Summary
+- `.runtime/`
+- `.demo-temp/`
+- `.planning/`
+- `.specstory/`
+- `.taskmaster/`
+- `transcriptions/`
+- `plain_text_transcriptions/`
+- `.env` files
+- local virtual environments
 
-| Method | Route | Purpose |
-|---|---|---|
-| `GET` | `/` | lightweight API status payload |
-| `POST` | `/api/process` | start async processing and return `sessionId` |
-| `POST` | `/api/cancel/<session_id>` | request cancellation for a running session |
-| `GET` | `/api/status/<session_id>` | return the current session snapshot |
-| `GET` | `/api/progress/<session_id>` | stream live SSE progress events |
-| `GET` | `/api/ai/status` | check provider health and available models |
-| `POST` | `/api/summarize/<session_id>` | start AI summarization for saved transcripts |
-| `GET` | `/api/summarize/progress/<session_id>` | stream live summarization events |
-| `GET` | `/api/results/<session_id>` | return outputs, summary, and errors |
-| `GET` | `/api/preview/<session_id>/<filename>` | return transcript or summary preview content |
-| `GET` | `/api/download/<session_id>/<filename>` | download one output file |
-| `POST` | `/api/download-zip/<session_id>` | build ZIP for all or selected outputs |
+Before publishing or pushing changes, run:
 
-## Notes
+```powershell
+git status --short
+git ls-files --others --exclude-standard
+```
 
-- The backend currently expects YouTube channel URLs in `@handle` format
-- Generated transcript outputs are saved under `transcriptions/@channel_name_transcriptions_txt`
-- Summary outputs are saved in the same session output directory as `summary_md` and `summary_txt`
-- The app throttles requests to reduce the risk of YouTube rate-limiting
-- Tests in this repo prefer `app.test_request_context(...)` over Flask `test_client()`
-- Session outputs are the whitelist for preview and download endpoints
+The first command shows files staged or modified for Git. The second command shows untracked files that are not ignored.
+
+## Limitations
+
+- Only channel URLs in `@handle` format are currently supported.
+- Transcript availability depends on YouTube and the channel's captions.
+- YouTube may rate-limit or temporarily block transcript requests.
+- The backend is designed for local/dev usage, not multi-user production hosting.
+- Groq summaries send transcript text to an external cloud provider.
+
+## Future Work
+
+A strong next step would be a knowledge-management layer over the transcript corpus, for example a knowledge graph workflow. One practical direction is a "Karpathy method" style pipeline: collect source material, extract entities and relationships, build an explorable graph, and use that graph for faster retrieval, comparison, and synthesis across channels or topics.
 
 ## Demo Assets
 
@@ -242,14 +298,8 @@ YT_scrapping/
   - [docs/assets/screenshots/04-all-failed-session.png](docs/assets/screenshots/04-all-failed-session.png)
   - [docs/assets/screenshots/05-mobile-results.png](docs/assets/screenshots/05-mobile-results.png)
 
-### Preview
-
 ![Home screen](docs/assets/screenshots/01-home.png)
 
 ![Live progress tracker](docs/assets/screenshots/02-running-session.png)
 
 ![Results preview and downloads](docs/assets/screenshots/03-results-preview.png)
-
-![All-failed state](docs/assets/screenshots/04-all-failed-session.png)
-
-![Mobile view](docs/assets/screenshots/05-mobile-results.png)

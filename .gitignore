@@ -3,7 +3,10 @@ __pycache__/
 *.py[cod]
 *$py.class
 venv/
+backend/venv/
+.venv/
 .env
+.env.*
 .demo-temp/
 .cursor/
 .planning/
@@ -12,11 +15,27 @@ venv/
 .cursorindexingignore
 youtube-scraper/
 .runtime/
+.pytest_cache/
 
 # Foldery tymczasowe
 transcriptions/
 plain_text_transcriptions/
 *_transcriptions_txt/
+
+# Frontend
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+dist/
+
+# Local planning / private product notes
+YouTube_Channel_AI_Summarizer_PRD_v3.md
+docs/superpowers/
+
+# Logs and runtime artifacts
+*.log
+*.jsonl
 
 # System files
 .DS_Store
