@@ -251,29 +251,6 @@ YT_scrapping/
 `-- README.md
 ```
 
-## Privacy And Local Files
-
-Generated transcripts, summaries, runtime session state, local logs, virtual environments, editor metadata, and private planning notes are intentionally ignored by Git. Do not commit:
-
-- `.runtime/`
-- `.demo-temp/`
-- `.planning/`
-- `.specstory/`
-- `.taskmaster/`
-- `transcriptions/`
-- `plain_text_transcriptions/`
-- `.env` files
-- local virtual environments
-
-Before publishing or pushing changes, run:
-
-```powershell
-git status --short
-git ls-files --others --exclude-standard
-```
-
-The first command shows files staged or modified for Git. The second command shows untracked files that are not ignored.
-
 ## Limitations
 
 - Only channel URLs in `@handle` format are currently supported.
@@ -285,21 +262,3 @@ The first command shows files staged or modified for Git. The second command sho
 ## Future Work
 
 A strong next step would be a knowledge-management layer over the transcript corpus, for example a knowledge graph workflow. One practical direction is a "Karpathy method" style pipeline: collect source material, extract entities and relationships, build an explorable graph, and use that graph for faster retrieval, comparison, and synthesis across channels or topics.
-
-## Demo Assets
-
-- Walkthrough GIF: [docs/assets/demo-walkthrough.gif](docs/assets/demo-walkthrough.gif)
-- Demo script: [docs/demo-script.md](docs/demo-script.md)
-- Capture helper: [tools/generate_demo_assets.ps1](tools/generate_demo_assets.ps1)
-- Screenshot set:
-  - [docs/assets/screenshots/01-home.png](docs/assets/screenshots/01-home.png)
-  - [docs/assets/screenshots/02-running-session.png](docs/assets/screenshots/02-running-session.png)
-  - [docs/assets/screenshots/03-results-preview.png](docs/assets/screenshots/03-results-preview.png)
-  - [docs/assets/screenshots/04-all-failed-session.png](docs/assets/screenshots/04-all-failed-session.png)
-  - [docs/assets/screenshots/05-mobile-results.png](docs/assets/screenshots/05-mobile-results.png)
-
-![Home screen](docs/assets/screenshots/01-home.png)
-
-![Live progress tracker](docs/assets/screenshots/02-running-session.png)
-
-![Results preview and downloads](docs/assets/screenshots/03-results-preview.png)
