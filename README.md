@@ -6,6 +6,22 @@ The app is useful when you want to scan a new topic quickly, review how a channe
 
 This project was inspired by ideas from Christopher S. Penn's YouTube channel, especially workflows that treat YouTube channels as a fast research database for getting insight into a new topic: https://www.youtube.com/@cspenn
 
+## Proof of Value
+
+This project demonstrates how public video content can be turned into a structured research workspace instead of being reviewed manually video by video.
+
+A typical use case:
+
+1. Choose a YouTube channel relevant to a topic, competitor, market or learning area.
+2. Collect available transcripts for the most recent videos or a defined time window.
+3. Browse and preview transcript outputs in the browser.
+4. Generate AI-assisted summaries for one video, selected videos or the full collected channel set.
+5. Export transcript files, generated reports or a ZIP bundle for later research and analysis.
+
+The value is not only transcript extraction. The project combines content collection, background processing, live progress tracking, preview/download workflows and optional LLM summarization into one local research workflow.
+
+**Portfolio angle:** this is an example of AI-assisted research automation, useful for market research, topic discovery, competitive monitoring and building a reusable knowledge base from public video content.
+
 ## What It Does
 
 - Accepts YouTube channel URLs in `https://www.youtube.com/@handle` format.
@@ -91,8 +107,8 @@ Core frontend modules:
 Clone the repository:
 
 ```powershell
-git clone https://github.com/KonP969/YT_scrapper.git
-cd YT_scrapper
+git clone https://github.com/KonP969/youtube-ai-research-workspace.git
+cd youtube-ai-research-workspace
 ```
 
 Create a Python virtual environment and install backend dependencies:
@@ -233,7 +249,7 @@ For a clean install verification from a fresh clone, see [docs/public-release-te
 ## Project Structure
 
 ```text
-YT_scrapping/
+youtube-ai-research-workspace/
 |-- app.py
 |-- backend/
 |   |-- services/
