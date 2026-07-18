@@ -4,6 +4,10 @@ A full-stack research tool that turns a YouTube channel into a transcript worksp
 
 The app is useful when you want to scan a new topic quickly, review how a channel covers a subject over time, or build a local archive of video transcripts for later analysis. It accepts a YouTube channel handle, downloads available transcripts, tracks progress in the browser, previews results, and can summarize one video, a selected group, or the whole collected channel set.
 
+![YouTube AI Research Workspace showing three collected transcripts and an inline preview](docs/assets/screenshots/06-current-results-workspace.jpg)
+
+See a sanitized [example research output](examples/youtube-ai-research-report.md) based on a live run against a public YouTube channel.
+
 This project was inspired by ideas from Christopher S. Penn's YouTube channel, especially workflows that treat YouTube channels as a fast research database for getting insight into a new topic: https://www.youtube.com/@cspenn
 
 ## Proof of Value
@@ -21,6 +25,10 @@ A typical use case:
 The value is not only transcript extraction. The project combines content collection, background processing, live progress tracking, preview/download workflows and optional LLM summarization into one local research workflow.
 
 **Portfolio angle:** this is an example of AI-assisted research automation, useful for market research, topic discovery, competitive monitoring and building a reusable knowledge base from public video content.
+
+## My Role
+
+I designed the research workflow, application structure, session lifecycle and user flow from channel input through transcript preview, export and optional AI summarization. I used Claude Code and Codex to support implementation, debugging, refactoring and testing, while retaining responsibility for product decisions, architecture, validation and the final user experience.
 
 ## What It Does
 
