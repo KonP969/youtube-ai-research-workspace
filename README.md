@@ -1,8 +1,8 @@
 # YouTube Channel AI Summarizer
 
-A full-stack research tool that turns a YouTube channel into a transcript workspace and optional AI-generated summary reports.
+The application collects available transcripts from a YouTube channel in one workspace. They can be previewed, exported and used to generate structured AI-assisted reports for selected videos or the whole collected set.
 
-The app is useful when you want to scan a new topic quickly, review how a channel covers a subject over time, or build a local archive of video transcripts for later analysis. It accepts a YouTube channel handle, downloads available transcripts, tracks progress in the browser, previews results, and can summarize one video, a selected group, or the whole collected channel set.
+It accepts a YouTube channel handle, processes the latest videos or a selected time range, and tracks progress in the browser. This makes it useful for researching a new topic, reviewing how a channel covers a subject over time, or building a local transcript archive for later analysis.
 
 ![YouTube AI Research Workspace showing three collected transcripts and an inline preview](docs/assets/screenshots/06-current-results-workspace.jpg)
 
@@ -10,9 +10,9 @@ See a sanitized [example research output](examples/youtube-ai-research-report.md
 
 This project was inspired by ideas from Christopher S. Penn's YouTube channel, especially workflows that treat YouTube channels as a fast research database for getting insight into a new topic: https://www.youtube.com/@cspenn
 
-## Proof of Value
+## Typical Workflow
 
-This project demonstrates how public video content can be turned into a structured research workspace instead of being reviewed manually video by video.
+Public video content can be collected into a structured research workspace instead of being reviewed manually video by video.
 
 A typical use case:
 
@@ -22,13 +22,9 @@ A typical use case:
 4. Generate AI-assisted summaries for one video, selected videos or the full collected channel set.
 5. Export transcript files, generated reports or a ZIP bundle for later research and analysis.
 
-The value is not only transcript extraction. The project combines content collection, background processing, live progress tracking, preview/download workflows and optional LLM summarization into one local research workflow.
+The application combines transcript collection, background processing, live progress tracking, preview and download options, and optional LLM summarization in one local workflow.
 
-**Portfolio angle:** this is an example of AI-assisted research automation, useful for market research, topic discovery, competitive monitoring and building a reusable knowledge base from public video content.
-
-## My Role
-
-I designed the research workflow, application structure, session lifecycle and user flow from channel input through transcript preview, export and optional AI summarization. I used Claude Code and Codex to support implementation, debugging, refactoring and testing, while retaining responsibility for product decisions, architecture, validation and the final user experience.
+I used Claude Code and Codex for implementation, debugging and testing.
 
 ## What It Does
 
