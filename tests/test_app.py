@@ -151,14 +151,19 @@ class AppTests(unittest.TestCase):
         self.assertEqual(command[-1], "https://www.youtube.com/@cspenn/videos")
 
     def test_yt_dlp_command_prefers_executable_next_to_python(self):
+        # Build paths with os.path so the test passes on Windows, macOS and Linux.
+        scripts_dir = os.path.abspath(os.path.join("project", "venv", "Scripts"))
+        python_executable = os.path.join(scripts_dir, "python.exe")
+        global_executable = os.path.abspath(os.path.join("global-tools", "yt-dlp.exe"))
+
         with patch("backend.services.scraper.os.path.isfile", return_value=True):
             command = app_module.service_yt_dlp_command(
                 "--version",
-                which_fn=lambda name: r"C:\global-tools\yt-dlp.exe",
-                python_executable=r"C:\project\venv\Scripts\python.exe",
+                which_fn=lambda name: global_executable,
+                python_executable=python_executable,
             )
 
-        self.assertEqual(command[0], r"C:\project\venv\Scripts\yt-dlp.exe")
+        self.assertEqual(command[0], os.path.join(scripts_dir, "yt-dlp.exe"))
 
     def test_get_channel_videos_rejects_non_positive_months(self):
         with self.assertRaises(ValueError):
