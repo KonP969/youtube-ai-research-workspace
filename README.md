@@ -112,14 +112,18 @@ Core frontend modules:
 
 ## Install And Run
 
+Commands are shown for Windows PowerShell and for macOS/Linux (bash/zsh). On macOS/Linux use `python3` if `python` is not available.
+
 Clone the repository:
 
-```powershell
+```bash
 git clone https://github.com/KonP969/youtube-ai-research-workspace.git
 cd youtube-ai-research-workspace
 ```
 
 Create a Python virtual environment and install backend dependencies:
+
+Windows PowerShell:
 
 ```powershell
 python -m venv venv
@@ -127,10 +131,22 @@ venv\Scripts\python.exe -m pip install --upgrade pip
 venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
+macOS/Linux:
+
+```bash
+python3 -m venv venv
+venv/bin/python -m pip install --upgrade pip
+venv/bin/python -m pip install -r requirements.txt
+```
+
 Start the Flask API:
 
 ```powershell
-venv\Scripts\python.exe app.py
+venv\Scripts\python.exe app.py   # Windows PowerShell
+```
+
+```bash
+venv/bin/python app.py            # macOS/Linux
 ```
 
 The backend runs at:
@@ -139,9 +155,9 @@ The backend runs at:
 http://127.0.0.1:5000
 ```
 
-In a second terminal, install and run the frontend:
+In a second terminal, install and run the frontend (same commands on every OS):
 
-```powershell
+```bash
 cd frontend
 npm install
 npm run dev
@@ -155,11 +171,15 @@ http://127.0.0.1:5181
 
 Open the frontend URL in your browser. Vite proxies `/api/*` requests to `http://127.0.0.1:5000` by default.
 
-To use another backend port:
+To use another backend port, start the API with `PORT=5001` (PowerShell: `$env:PORT='5001'`) and point the frontend at it:
 
 ```powershell
 $env:VITE_BACKEND_PROXY_TARGET='http://127.0.0.1:5001'
 npm run dev
+```
+
+```bash
+VITE_BACKEND_PROXY_TARGET='http://127.0.0.1:5001' npm run dev
 ```
 
 ## AI Summary Setup
@@ -176,7 +196,7 @@ http://localhost:11434/v1
 
 Typical local setup:
 
-```powershell
+```bash
 ollama pull qwen2.5:14b
 ollama serve
 ```
@@ -189,6 +209,12 @@ $env:AI_MODEL='qwen2.5:14b'
 $env:AI_BASE_URL='http://localhost:11434/v1'
 ```
 
+```bash
+export AI_PROVIDER='ollama'
+export AI_MODEL='qwen2.5:14b'
+export AI_BASE_URL='http://localhost:11434/v1'
+```
+
 Docker is optional. If your Ollama instance runs in Docker or on another host, expose the OpenAI-compatible endpoint and put that URL in `AI_BASE_URL` or in the frontend provider settings.
 
 ### Groq
@@ -199,6 +225,12 @@ Groq is a cloud provider and requires an API key. Transcript text sent for summa
 $env:AI_PROVIDER='groq'
 $env:AI_MODEL='llama-3.3-70b-versatile'
 $env:GROQ_API_KEY='your-groq-api-key'
+```
+
+```bash
+export AI_PROVIDER='groq'
+export AI_MODEL='llama-3.3-70b-versatile'
+export GROQ_API_KEY='your-groq-api-key'
 ```
 
 You can also paste the Groq API key into the frontend provider settings. The frontend keeps the key in browser memory for the current session and sends it to the backend per request in the `X-AI-API-Key` header.
@@ -241,12 +273,16 @@ Large channels can exceed a model's practical context window. The backend uses t
 Run backend tests:
 
 ```powershell
-venv\Scripts\python.exe -m unittest discover -s tests -v
+venv\Scripts\python.exe -m unittest discover -s tests -v   # Windows PowerShell
+```
+
+```bash
+venv/bin/python -m unittest discover -s tests -v            # macOS/Linux
 ```
 
 Run frontend tests and build:
 
-```powershell
+```bash
 cd frontend
 npm test
 npm run build
